@@ -32,6 +32,7 @@ bool displayPower = true;
 // Flashlight / Lamp State (Completely separate from clock brightness)
 bool lampActive = false;
 int lampBrightness = 15; // Independent brightness for Flashlight / Lamp only
+int lampCoverage = 100;  // Percentage of matrix LEDs to illuminate (10% to 100%)
 int lastDisplayIntensity = -1; // Tracks regular clock display intensity
 
 // Deep Sleep State & Config
@@ -115,6 +116,7 @@ bool hasDateData() {
 #define ADDR_DEEP_SLEEP_ST 96
 #define ADDR_DEEP_SLEEP_END 97
 #define ADDR_LAMP_BRIGHT 98
+#define ADDR_LAMP_COVERAGE 99
 
 void writeEEPROMString(int addr, const String &str, int maxLen) {
   int len = str.length();
@@ -693,6 +695,23 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
         <div class='form-group' style='flex-direction: column; align-items: flex-start; gap: 8px;'>
           <div class='range-container' style='width: 100%;'>
             <div class='range-label'>
+              <span>LED Coverage (Area)</span>
+              <span><span id='lamp-coverage-val'>%LAMP_COVERAGE%</span>%</span>
+            </div>
+            <input type='range' id='lamp-cov-slider' min='10' max='100' step='5' value='%LAMP_COVERAGE%' oninput='setLampCoverage(this.value)'>
+          </div>
+        </div>
+
+        <div style='display: flex; gap: 8px; margin-bottom: 15px;'>
+          <button type='button' class='quick-btn' style='flex: 1;' onclick='setLampCoverage(25)'>25%</button>
+          <button type='button' class='quick-btn' style='flex: 1;' onclick='setLampCoverage(50)'>50%</button>
+          <button type='button' class='quick-btn' style='flex: 1;' onclick='setLampCoverage(75)'>75%</button>
+          <button type='button' class='quick-btn' style='flex: 1;' onclick='setLampCoverage(100)'>100%</button>
+        </div>
+
+        <div class='form-group' style='flex-direction: column; align-items: flex-start; gap: 8px;'>
+          <div class='range-container' style='width: 100%;'>
+            <div class='range-label'>
               <span>Flashlight / Lamp Brightness</span>
               <span id='lamp-brightness-val'>%LAMP_BRIGHTNESS%</span>
             </div>
@@ -700,7 +719,7 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
           </div>
         </div>
 
-        <div style='display: flex; gap: 8px; margin-top: 10px;'>
+        <div style='display: flex; gap: 8px; margin-top: 5px;'>
           <button type='button' class='quick-btn' style='flex: 1;' onclick='setLampBrightness(1)'>Soft (1)</button>
           <button type='button' class='quick-btn' style='flex: 1;' onclick='setLampBrightness(7)'>Warm (7)</button>
           <button type='button' class='quick-btn' style='flex: 1;' onclick='setLampBrightness(15)'>Max (15)</button>
@@ -875,6 +894,15 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
         .then(data => updateLampUI(data));
     }
 
+    function setLampCoverage(val) {
+      val = parseInt(val);
+      document.getElementById('lamp-coverage-val').innerText = val;
+      document.getElementById('lamp-cov-slider').value = val;
+      fetch('/lamp?coverage=' + val)
+        .then(r => r.json())
+        .then(data => updateLampUI(data));
+    }
+
     function setLampBrightness(val) {
       val = parseInt(val);
       document.getElementById('lamp-brightness-val').innerText = val;
@@ -890,6 +918,8 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
       const status = document.getElementById('lamp-status');
       const slider = document.getElementById('lamp-slider');
       const valText = document.getElementById('lamp-brightness-val');
+      const covSlider = document.getElementById('lamp-cov-slider');
+      const covValText = document.getElementById('lamp-coverage-val');
       if (!btn) return;
       if (data.active) {
         btn.classList.add('active');
@@ -902,6 +932,10 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
       }
       slider.value = data.brightness;
       valText.innerText = data.brightness;
+      if (covSlider && data.coverage) {
+        covSlider.value = data.coverage;
+        covValText.innerText = data.coverage;
+      }
     }
 
     syncStatus();
@@ -951,6 +985,7 @@ void handleRoot() {
   html.replace("%LAMP_BTN_TEXT%", lampActive ? "Turn Lamp OFF" : "Turn Lamp ON");
   html.replace("%LAMP_STATUS%", lampActive ? "ON" : "OFF");
   html.replace("%LAMP_BRIGHTNESS%", String(lampBrightness));
+  html.replace("%LAMP_COVERAGE%", String(lampCoverage));
 
   server.send(200, "text/html; charset=UTF-8", html);
 }
@@ -1108,9 +1143,19 @@ void handleLamp() {
     changed = true;
   }
 
+  if (server.hasArg("coverage")) {
+    int cov = server.arg("coverage").toInt();
+    if (cov < 10) cov = 10;
+    if (cov > 100) cov = 100;
+    lampCoverage = cov;
+    EEPROM.put(ADDR_LAMP_COVERAGE, lampCoverage);
+    EEPROM.commit();
+    changed = true;
+  }
+
   if (changed) {
     if (lampActive) {
-      fillAll();
+      fillLamp(lampCoverage);
       refreshAll();
       sendCmdAll(CMD_SHUTDOWN, 1);
       sendCmdAll(CMD_INTENSITY, lampBrightness);
@@ -1124,7 +1169,8 @@ void handleLamp() {
 
   String json = "{";
   json += "\"active\":" + String(lampActive ? "true" : "false") + ",";
-  json += "\"brightness\":" + String(lampBrightness);
+  json += "\"brightness\":" + String(lampBrightness) + ",";
+  json += "\"coverage\":" + String(lampCoverage);
   json += "}";
 
   server.sendHeader("Access-Control-Allow-Origin", "*");
@@ -1222,6 +1268,8 @@ void setup() {
     EEPROM.get(ADDR_DEEP_SLEEP_END, deepSleepEnd);
     EEPROM.get(ADDR_LAMP_BRIGHT, lampBrightness);
     if (lampBrightness < 0 || lampBrightness > 15) lampBrightness = 15;
+    EEPROM.get(ADDR_LAMP_COVERAGE, lampCoverage);
+    if (lampCoverage < 10 || lampCoverage > 100) lampCoverage = 100;
 
     // Validate float and integer bounds from EEPROM to prevent NaN/garbage
     if (isnan(minTemp) || minTemp < -50.0 || minTemp > 70.0) minTemp = 100.0;
@@ -1276,6 +1324,8 @@ void setup() {
     EEPROM.put(ADDR_DEEP_SLEEP_EN, enableDeepSleep);
     EEPROM.put(ADDR_DEEP_SLEEP_ST, deepSleepStart);
     EEPROM.put(ADDR_DEEP_SLEEP_END, deepSleepEnd);
+    EEPROM.put(ADDR_LAMP_BRIGHT, lampBrightness);
+    EEPROM.put(ADDR_LAMP_COVERAGE, lampCoverage);
     EEPROM.commit();
     Serial.println("Initialized EEPROM to V3 defaults");
   }
@@ -1345,7 +1395,7 @@ void loop() {
   }
 
   if (lampActive) {
-    fillAll();
+    fillLamp(lampCoverage);
     refreshAll();
     sendCmdAll(CMD_SHUTDOWN, 1);
     sendCmdAll(CMD_INTENSITY, lampBrightness);
