@@ -7,6 +7,7 @@
 #include "Arduino.h"
 #include <EEPROM.h>
 #include <WiFi.h>
+#include <WiFiUdp.h>
 #include <WebServer.h>
 #include <time.h>
 #include <esp_sleep.h>
@@ -17,6 +18,12 @@
 #endif
 
 WebServer server(80);
+WiFiUDP chimeUdp;
+
+#define CHIME_UDP_PORT 4210
+#define CHIME_INTERVAL_MINUTES 60 // 1 = every minute (test mode), 60 = every hour
+bool hourlyChimeEnabled = true;
+int lastChimeSlot = -1;
 
 bool show12HourClock = true;
 bool show24HourClock = true;
@@ -117,6 +124,7 @@ bool hasDateData() {
 #define ADDR_DEEP_SLEEP_END 97
 #define ADDR_LAMP_BRIGHT 98
 #define ADDR_LAMP_COVERAGE 99
+#define ADDR_HOURLY_CHIME 110
 
 void writeEEPROMString(int addr, const String &str, int maxLen) {
   int len = str.length();
@@ -260,10 +268,13 @@ const char *password = "kolkata2003"; // Password on network
 
 // =======================================================================
 
+void checkHourlyChime(); // forward declaration
+
 void smartDelay(unsigned long ms) {
   unsigned long start = millis();
   while (millis() - start < ms) {
     server.handleClient();
+    checkHourlyChime();
     yield();
   }
 }
@@ -786,6 +797,22 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
 
           <div style='height: 1px; background: rgba(255,255,255,0.08); margin: 20px 0;'></div>
 
+          <div class='form-group' style='flex-direction: column; align-items: flex-start; gap: 10px;'>
+            <div style='display: flex; align-items: center; justify-content: space-between; width: 100%;'>
+              <div>
+                <span style='font-size: 1.05rem; display: block;'>Hourly PC Broadcast Chime</span>
+                <span style='font-size: 0.85rem; color: var(--text-sub);'>Sends a local Wi-Fi UDP notification &amp; beep to PCs every hour (port 4210)</span>
+              </div>
+              <label class='switch-container'>
+                <input type='checkbox' id='hourly_chime' name='hourly_chime' value='1' %HOURLY_CHIME_CHECKED%>
+                <span class='slider'></span>
+              </label>
+            </div>
+            <button type='button' class='quick-btn' onclick='testChime()'>Test PC Chime Now</button>
+          </div>
+
+          <div style='height: 1px; background: rgba(255,255,255,0.08); margin: 20px 0;'></div>
+
           <div>
             <span style='font-size: 1.05rem; display: block; margin-bottom: 4px;'>Immediate Deep Sleep</span>
             <span style='font-size: 0.85rem; color: var(--text-sub); display: block; margin-bottom: 12px;'>Instantly power down the ESP32 for a set duration</span>
@@ -888,6 +915,15 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
       }
     }
 
+    function testChime() {
+      fetch('/chime/test')
+        .then(r => r.json())
+        .then(data => {
+          if (!data.ok) alert('Chime broadcast failed');
+        })
+        .catch(() => alert('Could not reach clock'));
+    }
+
     function toggleLamp() {
       fetch('/lamp?toggle=1')
         .then(r => r.json())
@@ -962,7 +998,7 @@ void handleRoot() {
   String uptimeStr = String(days) + "d " + String(hours) + "h " + String(mins) + "m " + String(secs) + "s";
 
   String html;
-  html.reserve(32000); // Pre-allocate heap to eliminate fragmentation during replacements
+  html.reserve(36000); // Pre-allocate heap to eliminate fragmentation during replacements
   html = FPSTR(ROOT_HTML);
   
   html.replace("%UPTIME%", uptimeStr);
@@ -986,6 +1022,7 @@ void handleRoot() {
   html.replace("%LAMP_STATUS%", lampActive ? "ON" : "OFF");
   html.replace("%LAMP_BRIGHTNESS%", String(lampBrightness));
   html.replace("%LAMP_COVERAGE%", String(lampCoverage));
+  html.replace("%HOURLY_CHIME_CHECKED%", hourlyChimeEnabled ? "checked" : "");
 
   server.send(200, "text/html; charset=UTF-8", html);
 }
@@ -1068,7 +1105,8 @@ void handleUpdate() {
       if (deepSleepEnd < 0) deepSleepEnd = 0;
       if (deepSleepEnd > 23) deepSleepEnd = 23;
     }
-    
+    hourlyChimeEnabled = server.hasArg("hourly_chime");
+
     EEPROM.put(ADDR_AUTO_BRIGHT, autoBrightness);
     EEPROM.put(ADDR_MANUAL_BRIGHT, manualBrightness);
     EEPROM.put(ADDR_SHOW_CUSTOM, showCustomText);
@@ -1076,6 +1114,7 @@ void handleUpdate() {
     EEPROM.put(ADDR_DEEP_SLEEP_EN, enableDeepSleep);
     EEPROM.put(ADDR_DEEP_SLEEP_ST, deepSleepStart);
     EEPROM.put(ADDR_DEEP_SLEEP_END, deepSleepEnd);
+    EEPROM.write(ADDR_HOURLY_CHIME, hourlyChimeEnabled ? 1 : 0);
     EEPROM.commit();
     updateBrightness();
     checkNightDeepSleep();
@@ -1199,6 +1238,90 @@ void handleManualSleep() {
   server.send(200, "text/plain", msg);
   delay(500);
   enterDeepSleep(sleepSec);
+}
+
+IPAddress getBroadcastIP() {
+  uint32_t mask = (uint32_t)WiFi.subnetMask();
+  if (mask == 0) {
+    return IPAddress(255, 255, 255, 255);
+  }
+  return IPAddress((uint32_t)WiFi.localIP() | ~mask);
+}
+
+void sendHourlyChimeBroadcast(int hour24, int minute, bool isTest) {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  int hour12 = hour24 % 12;
+  if (hour12 == 0) hour12 = 12;
+  const char *ampm = (hour24 < 12) ? "AM" : "PM";
+
+  char time24Buf[8];
+  snprintf(time24Buf, sizeof(time24Buf), "%02d:%02d", hour24, minute);
+
+  char labelBuf[16];
+  snprintf(labelBuf, sizeof(labelBuf), "%d:%02d %s", hour12, minute, ampm);
+
+  String payload = "{";
+  payload += "\"type\":\"hourly_chime\",";
+  payload += "\"hour\":" + String(hour24) + ",";
+  payload += "\"minute\":" + String(minute) + ",";
+  payload += "\"time24\":\"" + String(time24Buf) + "\",";
+  payload += "\"label\":\"" + String(labelBuf) + "\",";
+  payload += "\"test\":" + String(isTest ? "true" : "false");
+  payload += "}";
+
+  IPAddress bcast = getBroadcastIP();
+  chimeUdp.beginPacket(bcast, CHIME_UDP_PORT);
+  chimeUdp.print(payload);
+  chimeUdp.endPacket();
+
+  Serial.print("Sent UDP chime broadcast to ");
+  Serial.print(bcast);
+  Serial.print(":");
+  Serial.print(CHIME_UDP_PORT);
+  Serial.print(" -> ");
+  Serial.println(payload);
+}
+
+void checkHourlyChime() {
+  static unsigned long lastChimeCheckMs = 0;
+  if (millis() - lastChimeCheckMs < 500) return;
+  lastChimeCheckMs = millis();
+
+  if (!hourlyChimeEnabled || !timeSynced || WiFi.status() != WL_CONNECTED) return;
+
+  long secOfDay = getSecondOfDay();
+  int hour24 = (int)(secOfDay / 3600L);
+  int minute = (int)((secOfDay % 3600L) / 60L);
+
+  long intervalSec = (long)CHIME_INTERVAL_MINUTES * 60L;
+  if (intervalSec < 60L) intervalSec = 60L;
+  long catchWindowSec = (CHIME_INTERVAL_MINUTES <= 1) ? 30L : 60L;
+
+  int currentSlot = (int)(secOfDay / intervalSec);
+  long secInSlot = secOfDay % intervalSec;
+
+  if (lastChimeSlot == -1) {
+    lastChimeSlot = currentSlot;
+    if (secInSlot < catchWindowSec) {
+      sendHourlyChimeBroadcast(hour24, minute, false);
+    }
+    return;
+  }
+
+  if (currentSlot != lastChimeSlot && secInSlot < catchWindowSec) {
+    lastChimeSlot = currentSlot;
+    sendHourlyChimeBroadcast(hour24, minute, false);
+  }
+}
+
+void handleTestChime() {
+  long secOfDay = getSecondOfDay();
+  int hour24 = timeSynced ? (int)(secOfDay / 3600L) : 12;
+  int minute = timeSynced ? (int)((secOfDay % 3600L) / 60L) : 0;
+  sendHourlyChimeBroadcast(hour24, minute, true);
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.send(200, "application/json", "{\"ok\":true,\"port\":" + String(CHIME_UDP_PORT) + "}");
 }
 
 void showStaticIP(String ip) {
@@ -1330,6 +1453,9 @@ void setup() {
     Serial.println("Initialized EEPROM to V3 defaults");
   }
 
+  uint8_t chimeByte = EEPROM.read(ADDR_HOURLY_CHIME);
+  hourlyChimeEnabled = (chimeByte != 0);
+
   Serial.print("Connecting WiFi ");
   WiFi.setAutoReconnect(true);
   WiFi.persistent(true);
@@ -1358,6 +1484,7 @@ void setup() {
   server.on("/sleep", handleManualSleep);
   server.on("/lamp", handleLamp);
   server.on("/lamp/status", handleLamp);
+  server.on("/chime/test", handleTestChime);
   server.begin();
   Serial.println("HTTP server started");
 
@@ -1383,6 +1510,7 @@ byte del = 0;
 // =======================================================================
 void loop() {
   server.handleClient();
+  checkHourlyChime();
 
   // Non-blocking WiFi reconnect check
   static unsigned long lastWifiCheck = 0;
