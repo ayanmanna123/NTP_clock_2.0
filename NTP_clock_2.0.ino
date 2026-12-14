@@ -1,8 +1,7 @@
-// ESP32 pinout for MAX7219 (VSPI default pins):
-// GPIO 23 (MOSI) - DataIn (DIN)
-// GPIO 5  (SS)   - LOAD / CS
-// GPIO 18 (SCK)  - CLK
-// GPIO 4         - RELAY_PIN
+// ESP32-C3 SuperMini pinout for MAX7219:
+// GPIO 6  - DataIn (DIN)
+// GPIO 7  - LOAD / CS
+// GPIO 4  - CLK
 
 #include "Arduino.h"
 #include <EEPROM.h>
@@ -240,16 +239,13 @@ float minTemp = 100.0;
 float tempFloat1 = 0.0;
 #define NUM_MAX 8
 
-// Pin mapping for ESP32 (VSPI default pins)
-#define DIN_PIN 23 // Connect to MAX7219 DIN
-#define CS_PIN 5   // Connect to MAX7219 CS/LOAD
-#define CLK_PIN 18 // Connect to MAX7219 CLK
+// Pin mapping for ESP32-C3 SuperMini
+#define DIN_PIN 6 // Connect to MAX7219 DIN
+#define CS_PIN 7  // Connect to MAX7219 CS/LOAD
+#define CLK_PIN 4 // Connect to MAX7219 CLK
 
 #include "fonts.h"
 #include "max7219.h"
-
-#define RELAY_PIN 4
-
 
 #define DAY_INTENSITY 1
 #define NIGHT_INTENSITY 0
@@ -1457,22 +1453,39 @@ void setup() {
   hourlyChimeEnabled = (chimeByte != 0);
 
   Serial.print("Connecting WiFi ");
+  WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
-  WiFi.persistent(true);
-  WiFi.setSleep(true); // Enable modem sleep on ESP32
+  WiFi.persistent(false);
+  WiFi.setSleep(false); // Prevent C3 SuperMini WiFi sleep stalls
   WiFi.begin(ssid, password);
+  WiFi.setTxPower(WIFI_POWER_8_5dBm); // Fix ESP32-C3 SuperMini RF/brownout issue
   if (!wokeFromDeepSleep) {
     printStringWithShift("Connecting ", 16);
   }
+  int wifiWaitDots = 0;
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
     Serial.print(".");
+    wifiWaitDots++;
+    if (wifiWaitDots % 20 == 0) {
+      wl_status_t st = WiFi.status();
+      Serial.print(" [status=");
+      Serial.print((int)st);
+      if (st == WL_NO_SSID_AVAIL) Serial.print(" NO_SSID");
+      else if (st == WL_CONNECT_FAILED) Serial.print(" CONNECT_FAILED");
+      Serial.println("]");
+      if (wifiWaitDots >= 40) {
+        wifiWaitDots = 0;
+        WiFi.disconnect(true);
+        delay(200);
+        WiFi.begin(ssid, password);
+        WiFi.setTxPower(WIFI_POWER_8_5dBm);
+      }
+    }
   }
   Serial.println("");
   Serial.print("Connected: ");
   Serial.println(WiFi.localIP());
-  pinMode(RELAY_PIN, OUTPUT);
-  digitalWrite(RELAY_PIN, LOW);
 
   // Initialize native SNTP on ESP32
   configTime((long)(5.5 * 3600), 0, "pool.ntp.org", "time.google.com");
@@ -2257,19 +2270,16 @@ void enterDeepSleep(unsigned long sleepSeconds) {
   refreshAll();
   digitalWrite(CS_PIN, HIGH);
 
-  // 2. Ensure relay is turned off
-  digitalWrite(RELAY_PIN, LOW);
-
-  // 3. Gracefully turn off WiFi radio
+  // 2. Gracefully turn off WiFi radio
   WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
   delay(100);
 
-  // 4. Configure RTC timer wakeup (in microseconds)
+  // 3. Configure RTC timer wakeup (in microseconds)
   uint64_t sleepUs = (uint64_t)sleepSeconds * 1000000ULL;
   esp_sleep_enable_timer_wakeup(sleepUs);
 
-  // 5. Enter hardware deep sleep
+  // 4. Enter hardware deep sleep
   esp_deep_sleep_start();
 }
 
@@ -2299,15 +2309,6 @@ void checkNightDeepSleep() {
   if (inSleepWindow && sleepSec >= 60) {
     Serial.println("Night Deep Sleep window reached!");
     enterDeepSleep((unsigned long)sleepSec);
-  }
-}
-
-void checkRelayOff(int hour, int minute) {
-  if (hour == 18 && minute == 19) {
-    digitalWrite(RELAY_PIN, HIGH);
-    delay(2000);
-    digitalWrite(RELAY_PIN, LOW);
-    delay(2000); // Turn off relay
   }
 }
 
