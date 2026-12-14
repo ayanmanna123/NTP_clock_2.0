@@ -23,6 +23,7 @@ WiFiUDP chimeUdp;
 #define CHIME_INTERVAL_MINUTES 60 // 1 = every minute (test mode), 60 = every hour
 bool hourlyChimeEnabled = true;
 int lastChimeSlot = -1;
+bool deepSleepWakeChimePending = false;
 
 bool show12HourClock = true;
 bool show24HourClock = true;
@@ -42,8 +43,8 @@ int lampCoverage = 100;  // Percentage of matrix LEDs to illuminate (10% to 100%
 int lastDisplayIntensity = -1; // Tracks regular clock display intensity
 
 // Deep Sleep State & Config
-bool enableDeepSleep = false;
-int deepSleepStart = 2; // 2 AM default
+bool enableDeepSleep = true;
+int deepSleepStart = 3; // 3 AM default
 int deepSleepEnd = 7;   // 7 AM default
 
 // Stopwatch State
@@ -108,6 +109,8 @@ bool hasDateData() {
 #define ADDR_MAGIC 12
 #define EEPROM_MAGIC_V2 54321
 #define EEPROM_MAGIC_V3 54323
+#define EEPROM_MAGIC_V4 54324
+#define EEPROM_MAGIC_V5 54325
 #define ADDR_DISPLAY_POWER 16
 #define ADDR_SHOW_12H 17
 #define ADDR_SHOW_24H 18
@@ -120,10 +123,10 @@ bool hasDateData() {
 #define ADDR_CUSTOM_TEXT 30
 #define ADDR_DEEP_SLEEP_EN 95
 #define ADDR_DEEP_SLEEP_ST 96
-#define ADDR_DEEP_SLEEP_END 97
-#define ADDR_LAMP_BRIGHT 98
-#define ADDR_LAMP_COVERAGE 99
-#define ADDR_HOURLY_CHIME 110
+#define ADDR_DEEP_SLEEP_END 100
+#define ADDR_LAMP_BRIGHT 104
+#define ADDR_LAMP_COVERAGE 108
+#define ADDR_HOURLY_CHIME 112
 
 void writeEEPROMString(int addr, const String &str, int maxLen) {
   int len = str.length();
@@ -985,6 +988,32 @@ void getTemperature(); // forward declaration
 void getAQI(); // forward declaration
 void getHoliday(); // forward declaration
 
+bool resolveRootToken(const String &tok, const String &uptimeStr, String &out) {
+  if (tok == "UPTIME") { out = uptimeStr; return true; }
+  if (tok == "POWER_CHECKED") { out = displayPower ? "checked" : ""; return true; }
+  if (tok == "C12H_CHECKED") { out = show12HourClock ? "checked" : ""; return true; }
+  if (tok == "C24H_CHECKED") { out = show24HourClock ? "checked" : ""; return true; }
+  if (tok == "DATE_CHECKED") { out = showDate ? "checked" : ""; return true; }
+  if (tok == "WEATHER_CHECKED") { out = showWeather ? "checked" : ""; return true; }
+  if (tok == "HOLIDAY_CHECKED") { out = showHoliday ? "checked" : ""; return true; }
+  if (tok == "SW_SHOW_CHECKED") { out = showStopwatch ? "checked" : ""; return true; }
+  if (tok == "CUSTOM_CHECKED") { out = showCustomText ? "checked" : ""; return true; }
+  if (tok == "CUSTOM_TEXT") { out = customText; return true; }
+  if (tok == "AUTO_BRIGHT_CHECKED") { out = autoBrightness ? "checked" : ""; return true; }
+  if (tok == "BRIGHTNESS_VAL") { out = String(manualBrightness); return true; }
+  if (tok == "BRIGHTNESS_DISABLED") { out = autoBrightness ? "disabled" : ""; return true; }
+  if (tok == "DEEP_SLEEP_CHECKED") { out = enableDeepSleep ? "checked" : ""; return true; }
+  if (tok == "DS_START") { out = String(deepSleepStart); return true; }
+  if (tok == "DS_END") { out = String(deepSleepEnd); return true; }
+  if (tok == "LAMP_BTN_CLASS") { out = lampActive ? "active" : ""; return true; }
+  if (tok == "LAMP_BTN_TEXT") { out = lampActive ? "Turn Lamp OFF" : "Turn Lamp ON"; return true; }
+  if (tok == "LAMP_STATUS") { out = lampActive ? "ON" : "OFF"; return true; }
+  if (tok == "LAMP_BRIGHTNESS") { out = String(lampBrightness); return true; }
+  if (tok == "LAMP_COVERAGE") { out = String(lampCoverage); return true; }
+  if (tok == "HOURLY_CHIME_CHECKED") { out = hourlyChimeEnabled ? "checked" : ""; return true; }
+  return false;
+}
+
 void handleRoot() {
   unsigned long uptimeMillis = millis();
   unsigned long days = uptimeMillis / 86400000;
@@ -993,34 +1022,50 @@ void handleRoot() {
   unsigned long secs = (uptimeMillis / 1000) % 60;
   String uptimeStr = String(days) + "d " + String(hours) + "h " + String(mins) + "m " + String(secs) + "s";
 
-  String html;
-  html.reserve(36000); // Pre-allocate heap to eliminate fragmentation during replacements
-  html = FPSTR(ROOT_HTML);
-  
-  html.replace("%UPTIME%", uptimeStr);
-  html.replace("%POWER_CHECKED%", displayPower ? "checked" : "");
-  html.replace("%C12H_CHECKED%", show12HourClock ? "checked" : "");
-  html.replace("%C24H_CHECKED%", show24HourClock ? "checked" : "");
-  html.replace("%DATE_CHECKED%", showDate ? "checked" : "");
-  html.replace("%WEATHER_CHECKED%", showWeather ? "checked" : "");
-  html.replace("%HOLIDAY_CHECKED%", showHoliday ? "checked" : "");
-  html.replace("%SW_SHOW_CHECKED%", showStopwatch ? "checked" : "");
-  html.replace("%CUSTOM_CHECKED%", showCustomText ? "checked" : "");
-  html.replace("%CUSTOM_TEXT%", customText);
-  html.replace("%AUTO_BRIGHT_CHECKED%", autoBrightness ? "checked" : "");
-  html.replace("%BRIGHTNESS_VAL%", String(manualBrightness));
-  html.replace("%BRIGHTNESS_DISABLED%", autoBrightness ? "disabled" : "");
-  html.replace("%DEEP_SLEEP_CHECKED%", enableDeepSleep ? "checked" : "");
-  html.replace("%DS_START%", String(deepSleepStart));
-  html.replace("%DS_END%", String(deepSleepEnd));
-  html.replace("%LAMP_BTN_CLASS%", lampActive ? "active" : "");
-  html.replace("%LAMP_BTN_TEXT%", lampActive ? "Turn Lamp OFF" : "Turn Lamp ON");
-  html.replace("%LAMP_STATUS%", lampActive ? "ON" : "OFF");
-  html.replace("%LAMP_BRIGHTNESS%", String(lampBrightness));
-  html.replace("%LAMP_COVERAGE%", String(lampCoverage));
-  html.replace("%HOURLY_CHIME_CHECKED%", hourlyChimeEnabled ? "checked" : "");
+  // Stream ROOT_HTML in 1 KB chunks to avoid a 36 KB heap allocation on ESP32-C3
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "text/html; charset=UTF-8", "");
 
-  server.send(200, "text/html; charset=UTF-8", html);
+  const char *p = ROOT_HTML;
+  const size_t chunkMax = 1024;
+  String chunk;
+  chunk.reserve(chunkMax + 32);
+
+  while (*p != '\0') {
+    if (*p == '%') {
+      const char *q = p + 1;
+      while (*q != '\0' && *q != '%' && (q - p) < 28 &&
+             ((*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9') || *q == '_')) {
+        q++;
+      }
+      if (*q == '%' && q > p + 1) {
+        char tokBuf[32];
+        size_t tokLen = (size_t)(q - p - 1);
+        memcpy(tokBuf, p + 1, tokLen);
+        tokBuf[tokLen] = '\0';
+        String val;
+        if (resolveRootToken(String(tokBuf), uptimeStr, val)) {
+          if (chunk.length() + val.length() > chunkMax && chunk.length() > 0) {
+            server.sendContent(chunk);
+            chunk = "";
+          }
+          chunk += val;
+          p = q + 1;
+          continue;
+        }
+      }
+    }
+    chunk += *p;
+    p++;
+    if (chunk.length() >= chunkMax) {
+      server.sendContent(chunk);
+      chunk = "";
+    }
+  }
+  if (chunk.length() > 0) {
+    server.sendContent(chunk);
+  }
+  server.sendContent("");
 }
 
 void handleUpdate() {
@@ -1292,19 +1337,21 @@ void checkHourlyChime() {
 
   long intervalSec = (long)CHIME_INTERVAL_MINUTES * 60L;
   if (intervalSec < 60L) intervalSec = 60L;
-  long catchWindowSec = (CHIME_INTERVAL_MINUTES <= 1) ? 30L : 60L;
+  long catchWindowSec = (CHIME_INTERVAL_MINUTES <= 1) ? 30L : (deepSleepWakeChimePending ? 180L : 60L);
 
   int currentSlot = (int)(secOfDay / intervalSec);
   long secInSlot = secOfDay % intervalSec;
 
   if (lastChimeSlot == -1) {
     lastChimeSlot = currentSlot;
+    deepSleepWakeChimePending = false;
     if (secInSlot < catchWindowSec) {
       sendHourlyChimeBroadcast(hour24, minute, false);
     }
     return;
   }
 
+  deepSleepWakeChimePending = false;
   if (currentSlot != lastChimeSlot && secInSlot < catchWindowSec) {
     lastChimeSlot = currentSlot;
     sendHourlyChimeBroadcast(hour24, minute, false);
@@ -1361,6 +1408,7 @@ void setup() {
 
   esp_sleep_wakeup_cause_t wakeupReason = esp_sleep_get_wakeup_cause();
   bool wokeFromDeepSleep = (wakeupReason == ESP_SLEEP_WAKEUP_TIMER);
+  deepSleepWakeChimePending = wokeFromDeepSleep;
 
   initMAX7219();
   sendCmdAll(CMD_SHUTDOWN, 1);
@@ -1369,7 +1417,7 @@ void setup() {
   // Load persistent configuration and temperature data
   int magic;
   EEPROM.get(ADDR_MAGIC, magic);
-  if (magic == EEPROM_MAGIC_V3) {
+  if (magic == EEPROM_MAGIC_V5) {
     EEPROM.get(ADDR_MIN_TEMP, minTemp);
     EEPROM.get(ADDR_MAX_TEMP, maxTemp);
     EEPROM.get(ADDR_DISPLAY_POWER, displayPower);
@@ -1394,9 +1442,77 @@ void setup() {
     if (isnan(minTemp) || minTemp < -50.0 || minTemp > 70.0) minTemp = 100.0;
     if (isnan(maxTemp) || maxTemp < -50.0 || maxTemp > 70.0) maxTemp = -100.0;
     if (manualBrightness < 0 || manualBrightness > 15) manualBrightness = 1;
-    if (deepSleepStart < 0 || deepSleepStart > 23) deepSleepStart = 2;
+    if (deepSleepStart < 0 || deepSleepStart > 23) deepSleepStart = 3;
     if (deepSleepEnd < 0 || deepSleepEnd > 23) deepSleepEnd = 7;
-    Serial.println("Restored configs from EEPROM (V3)");
+    Serial.println("Restored configs from EEPROM (V5)");
+  } else if (magic == EEPROM_MAGIC_V4) {
+    EEPROM.get(ADDR_MIN_TEMP, minTemp);
+    EEPROM.get(ADDR_MAX_TEMP, maxTemp);
+    EEPROM.get(ADDR_DISPLAY_POWER, displayPower);
+    EEPROM.get(ADDR_SHOW_12H, show12HourClock);
+    EEPROM.get(ADDR_SHOW_24H, show24HourClock);
+    EEPROM.get(ADDR_SHOW_DATE, showDate);
+    EEPROM.get(ADDR_SHOW_WEATHER, showWeather);
+    EEPROM.get(ADDR_SHOW_HOLIDAY, showHoliday);
+    EEPROM.get(ADDR_AUTO_BRIGHT, autoBrightness);
+    EEPROM.get(ADDR_MANUAL_BRIGHT, manualBrightness);
+    EEPROM.get(ADDR_SHOW_CUSTOM, showCustomText);
+    customText = readEEPROMString(ADDR_CUSTOM_TEXT, 60);
+    EEPROM.get(ADDR_DEEP_SLEEP_END, deepSleepEnd);
+    EEPROM.get(ADDR_LAMP_BRIGHT, lampBrightness);
+    if (lampBrightness < 0 || lampBrightness > 15) lampBrightness = 15;
+    EEPROM.get(ADDR_LAMP_COVERAGE, lampCoverage);
+    if (lampCoverage < 10 || lampCoverage > 100) lampCoverage = 100;
+
+    enableDeepSleep = true;
+    deepSleepStart = 3;
+
+    if (isnan(minTemp) || minTemp < -50.0 || minTemp > 70.0) minTemp = 100.0;
+    if (isnan(maxTemp) || maxTemp < -50.0 || maxTemp > 70.0) maxTemp = -100.0;
+    if (manualBrightness < 0 || manualBrightness > 15) manualBrightness = 1;
+    if (deepSleepEnd < 0 || deepSleepEnd > 23) deepSleepEnd = 7;
+
+    EEPROM.put(ADDR_MAGIC, EEPROM_MAGIC_V5);
+    EEPROM.put(ADDR_DEEP_SLEEP_EN, enableDeepSleep);
+    EEPROM.put(ADDR_DEEP_SLEEP_ST, deepSleepStart);
+    EEPROM.commit();
+    Serial.println("Upgraded configs from EEPROM (V4 -> V5)");
+  } else if (magic == EEPROM_MAGIC_V3) {
+    EEPROM.get(ADDR_MIN_TEMP, minTemp);
+    EEPROM.get(ADDR_MAX_TEMP, maxTemp);
+    EEPROM.get(ADDR_DISPLAY_POWER, displayPower);
+    EEPROM.get(ADDR_SHOW_12H, show12HourClock);
+    EEPROM.get(ADDR_SHOW_24H, show24HourClock);
+    EEPROM.get(ADDR_SHOW_DATE, showDate);
+    EEPROM.get(ADDR_SHOW_WEATHER, showWeather);
+    EEPROM.get(ADDR_SHOW_HOLIDAY, showHoliday);
+    EEPROM.get(ADDR_AUTO_BRIGHT, autoBrightness);
+    EEPROM.get(ADDR_MANUAL_BRIGHT, manualBrightness);
+    EEPROM.get(ADDR_SHOW_CUSTOM, showCustomText);
+    customText = readEEPROMString(ADDR_CUSTOM_TEXT, 60);
+
+    // Enable 3 AM deep sleep and reset fields that overlapped at EEPROM 96-99
+    enableDeepSleep = true;
+    deepSleepStart = 3;
+    deepSleepEnd = 7;
+    lampBrightness = 15;
+    lampCoverage = 100;
+    uint8_t oldChimeByte = EEPROM.read(110);
+    hourlyChimeEnabled = (oldChimeByte != 0);
+
+    if (isnan(minTemp) || minTemp < -50.0 || minTemp > 70.0) minTemp = 100.0;
+    if (isnan(maxTemp) || maxTemp < -50.0 || maxTemp > 70.0) maxTemp = -100.0;
+    if (manualBrightness < 0 || manualBrightness > 15) manualBrightness = 1;
+
+    EEPROM.put(ADDR_MAGIC, EEPROM_MAGIC_V5);
+    EEPROM.put(ADDR_DEEP_SLEEP_EN, enableDeepSleep);
+    EEPROM.put(ADDR_DEEP_SLEEP_ST, deepSleepStart);
+    EEPROM.put(ADDR_DEEP_SLEEP_END, deepSleepEnd);
+    EEPROM.put(ADDR_LAMP_BRIGHT, lampBrightness);
+    EEPROM.put(ADDR_LAMP_COVERAGE, lampCoverage);
+    EEPROM.write(ADDR_HOURLY_CHIME, hourlyChimeEnabled ? 1 : 0);
+    EEPROM.commit();
+    Serial.println("Upgraded configs from EEPROM (V3 -> V5)");
   } else if (magic == EEPROM_MAGIC_V2) {
     EEPROM.get(ADDR_MIN_TEMP, minTemp);
     EEPROM.get(ADDR_MAX_TEMP, maxTemp);
@@ -1414,19 +1530,22 @@ void setup() {
     if (isnan(maxTemp) || maxTemp < -50.0 || maxTemp > 70.0) maxTemp = -100.0;
     if (manualBrightness < 0 || manualBrightness > 15) manualBrightness = 1;
 
-    // Save as V3
-    EEPROM.put(ADDR_MAGIC, EEPROM_MAGIC_V3);
+    // Save as V5
+    EEPROM.put(ADDR_MAGIC, EEPROM_MAGIC_V5);
     EEPROM.put(ADDR_AUTO_BRIGHT, autoBrightness);
     EEPROM.put(ADDR_SHOW_CUSTOM, showCustomText);
     writeEEPROMString(ADDR_CUSTOM_TEXT, customText, 60);
     EEPROM.put(ADDR_DEEP_SLEEP_EN, enableDeepSleep);
     EEPROM.put(ADDR_DEEP_SLEEP_ST, deepSleepStart);
     EEPROM.put(ADDR_DEEP_SLEEP_END, deepSleepEnd);
+    EEPROM.put(ADDR_LAMP_BRIGHT, lampBrightness);
+    EEPROM.put(ADDR_LAMP_COVERAGE, lampCoverage);
+    EEPROM.write(ADDR_HOURLY_CHIME, hourlyChimeEnabled ? 1 : 0);
     EEPROM.commit();
-    Serial.println("Upgraded configs from EEPROM (V2 -> V3)");
+    Serial.println("Upgraded configs from EEPROM (V2 -> V5)");
   } else {
     // First time initialization
-    EEPROM.put(ADDR_MAGIC, EEPROM_MAGIC_V3);
+    EEPROM.put(ADDR_MAGIC, EEPROM_MAGIC_V5);
     EEPROM.put(ADDR_MIN_TEMP, minTemp);
     EEPROM.put(ADDR_MAX_TEMP, maxTemp);
     EEPROM.put(ADDR_LAST_DAY, 0);
@@ -1445,8 +1564,9 @@ void setup() {
     EEPROM.put(ADDR_DEEP_SLEEP_END, deepSleepEnd);
     EEPROM.put(ADDR_LAMP_BRIGHT, lampBrightness);
     EEPROM.put(ADDR_LAMP_COVERAGE, lampCoverage);
+    EEPROM.write(ADDR_HOURLY_CHIME, hourlyChimeEnabled ? 1 : 0);
     EEPROM.commit();
-    Serial.println("Initialized EEPROM to V3 defaults");
+    Serial.println("Initialized EEPROM to V5 defaults");
   }
 
   uint8_t chimeByte = EEPROM.read(ADDR_HOURLY_CHIME);
@@ -1458,7 +1578,7 @@ void setup() {
   WiFi.persistent(false);
   WiFi.setSleep(false); // Prevent C3 SuperMini WiFi sleep stalls
   WiFi.begin(ssid, password);
-  WiFi.setTxPower(WIFI_POWER_8_5dBm); // Fix ESP32-C3 SuperMini RF/brownout issue
+  WiFi.setTxPower(WIFI_POWER_11dBm); // Balanced C3 SuperMini TX power (avoids 19.5dBm brownout)
   if (!wokeFromDeepSleep) {
     printStringWithShift("Connecting ", 16);
   }
@@ -1479,7 +1599,7 @@ void setup() {
         WiFi.disconnect(true);
         delay(200);
         WiFi.begin(ssid, password);
-        WiFi.setTxPower(WIFI_POWER_8_5dBm);
+        WiFi.setTxPower(WIFI_POWER_11dBm);
       }
     }
   }
@@ -1535,14 +1655,19 @@ void loop() {
     }
   }
 
+  static bool lastLoopLampActive = false;
   if (lampActive) {
-    fillLamp(lampCoverage);
-    refreshAll();
-    sendCmdAll(CMD_SHUTDOWN, 1);
-    sendCmdAll(CMD_INTENSITY, lampBrightness);
+    if (!lastLoopLampActive) {
+      fillLamp(lampCoverage);
+      refreshAll();
+      sendCmdAll(CMD_SHUTDOWN, 1);
+      sendCmdAll(CMD_INTENSITY, lampBrightness);
+      lastLoopLampActive = true;
+    }
     smartDelay(50);
     return;
   }
+  lastLoopLampActive = false;
 
   if (showStopwatch) {
     if (displayPower) {
