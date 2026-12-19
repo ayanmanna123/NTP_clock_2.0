@@ -10,6 +10,7 @@
 #include <WebServer.h>
 #include <time.h>
 #include <esp_sleep.h>
+#include "driver/gpio.h"
 
 // FPSTR macro for ESP32
 #ifndef FPSTR
@@ -255,9 +256,9 @@ float tempFloat1 = 0.0;
 #define NIGHT_START 18 // 6 PM
 #define NIGHT_END 9    // 9 AM
 
-// Deep Night Mode (Display completely OFF)
-#define DEEP_NIGHT_START 2 // 1 AM
-#define DEEP_NIGHT_END 7   // 9 AM
+// Deep Night Mode (Display completely OFF when deep sleep is disabled)
+#define DEEP_NIGHT_START 3 // 3 AM
+#define DEEP_NIGHT_END 7   // 7 AM
 
 // =======================================================================
 // CHANGE YOUR CONFIG HERE:
@@ -1410,6 +1411,12 @@ void setup() {
   bool wokeFromDeepSleep = (wakeupReason == ESP_SLEEP_WAKEUP_TIMER);
   deepSleepWakeChimePending = wokeFromDeepSleep;
 
+  // Release deep-sleep GPIO holds before initializing MAX7219
+  gpio_deep_sleep_hold_dis();
+  gpio_hold_dis((gpio_num_t)DIN_PIN);
+  gpio_hold_dis((gpio_num_t)CS_PIN);
+  gpio_hold_dis((gpio_num_t)CLK_PIN);
+
   initMAX7219();
   sendCmdAll(CMD_SHUTDOWN, 1);
   sendCmdAll(CMD_INTENSITY, 0);
@@ -2358,8 +2365,13 @@ void updateBrightness() {
       currentIntensity = NIGHT_INTENSITY;
     }
 
-    // Deep Night Mode logic (Shut down display)
-    if (hour24 >= DEEP_NIGHT_START && hour24 < DEEP_NIGHT_END) {
+    // Deep Night Mode logic (follows deep sleep schedule when enabled)
+    int offStart = enableDeepSleep ? deepSleepStart : DEEP_NIGHT_START;
+    int offEnd = enableDeepSleep ? deepSleepEnd : DEEP_NIGHT_END;
+    bool inOffWindow = (offStart < offEnd)
+                         ? (hour24 >= offStart && hour24 < offEnd)
+                         : (offStart > offEnd && (hour24 >= offStart || hour24 < offEnd));
+    if (inOffWindow) {
       currentPowerState = false;
     }
   } else if (currentPowerState) {
@@ -2389,11 +2401,19 @@ void enterDeepSleep(unsigned long sleepSeconds) {
   Serial.print(sleepSeconds);
   Serial.println(" seconds...");
 
-  // 1. Put MAX7219 into hardware shutdown mode and clear display
-  sendCmdAll(CMD_SHUTDOWN, 0);
+  // 1. Clear RAM, disable display test, put MAX7219 into shutdown, and lock pins
   clr();
   refreshAll();
+  sendCmdAll(CMD_DISPLAYTEST, 0);
+  sendCmdAll(CMD_SHUTDOWN, 0);
   digitalWrite(CS_PIN, HIGH);
+  digitalWrite(CLK_PIN, LOW);
+  digitalWrite(DIN_PIN, LOW);
+
+  gpio_hold_en((gpio_num_t)CS_PIN);
+  gpio_hold_en((gpio_num_t)CLK_PIN);
+  gpio_hold_en((gpio_num_t)DIN_PIN);
+  gpio_deep_sleep_hold_en();
 
   // 2. Gracefully turn off WiFi radio
   WiFi.disconnect(true);
