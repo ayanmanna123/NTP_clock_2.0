@@ -5,6 +5,7 @@
 
 #include "Arduino.h"
 #include <EEPROM.h>
+#include <SPI.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include <WebServer.h>
@@ -31,6 +32,7 @@ bool show24HourClock = true;
 bool showDate = true;
 bool showWeather = true;
 bool showHoliday = true;
+bool showBuckets = true;
 bool autoBrightness = true;
 int manualBrightness = 1; // Default DAY_INTENSITY
 bool showCustomText = false;
@@ -112,6 +114,7 @@ bool hasDateData() {
 #define EEPROM_MAGIC_V3 54323
 #define EEPROM_MAGIC_V4 54324
 #define EEPROM_MAGIC_V5 54325
+#define EEPROM_MAGIC_V6 54326
 #define ADDR_DISPLAY_POWER 16
 #define ADDR_SHOW_12H 17
 #define ADDR_SHOW_24H 18
@@ -128,6 +131,7 @@ bool hasDateData() {
 #define ADDR_LAMP_BRIGHT 104
 #define ADDR_LAMP_COVERAGE 108
 #define ADDR_HOURLY_CHIME 112
+#define ADDR_SHOW_BUCKETS 116
 
 void writeEEPROMString(int addr, const String &str, int maxLen) {
   int len = str.length();
@@ -250,6 +254,7 @@ float tempFloat1 = 0.0;
 
 #include "fonts.h"
 #include "max7219.h"
+#include "buckets.h"
 
 #define DAY_INTENSITY 1
 #define NIGHT_INTENSITY 0
@@ -669,6 +674,19 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
               <span class='slider'></span>
             </label>
           </div>
+
+          <div class='form-group'>
+            <label for='show_buckets'>Show Side Water Buckets (24h &amp; 60m)</label>
+            <label class='switch-container'>
+              <input type='checkbox' id='show_buckets' name='buckets' value='1' %BUCKETS_CHECKED%>
+              <span class='slider'></span>
+            </label>
+          </div>
+
+          <div style='display: flex; gap: 8px; margin-bottom: 14px;'>
+            <button type='button' class='quick-btn' style='flex: 1;' onclick='testBucket("drop","both")'>Test Drop</button>
+            <button type='button' class='quick-btn' style='flex: 1;' onclick='testBucket("drain","both")'>Test Drain</button>
+          </div>
           
           <input type='hidden' name='save_display' value='1'>
           <input type='submit' value='Save Settings' style='margin-top: 10px;'>
@@ -924,6 +942,12 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
         .catch(() => alert('Could not reach clock'));
     }
 
+    function testBucket(action, side) {
+      fetch('/buckets?action=' + action + '&side=' + side)
+        .then(r => r.json())
+        .catch(() => alert('Could not reach clock'));
+    }
+
     function toggleLamp() {
       fetch('/lamp?toggle=1')
         .then(r => r.json())
@@ -997,6 +1021,7 @@ bool resolveRootToken(const String &tok, const String &uptimeStr, String &out) {
   if (tok == "DATE_CHECKED") { out = showDate ? "checked" : ""; return true; }
   if (tok == "WEATHER_CHECKED") { out = showWeather ? "checked" : ""; return true; }
   if (tok == "HOLIDAY_CHECKED") { out = showHoliday ? "checked" : ""; return true; }
+  if (tok == "BUCKETS_CHECKED") { out = showBuckets ? "checked" : ""; return true; }
   if (tok == "SW_SHOW_CHECKED") { out = showStopwatch ? "checked" : ""; return true; }
   if (tok == "CUSTOM_CHECKED") { out = showCustomText ? "checked" : ""; return true; }
   if (tok == "CUSTOM_TEXT") { out = customText; return true; }
@@ -1077,6 +1102,7 @@ void handleUpdate() {
     showDate = server.hasArg("date");
     showWeather = server.hasArg("weather");
     showHoliday = server.hasArg("holiday");
+    showBuckets = server.hasArg("buckets");
     
     EEPROM.put(ADDR_DISPLAY_POWER, displayPower);
     EEPROM.put(ADDR_SHOW_12H, show12HourClock);
@@ -1084,6 +1110,7 @@ void handleUpdate() {
     EEPROM.put(ADDR_SHOW_DATE, showDate);
     EEPROM.put(ADDR_SHOW_WEATHER, showWeather);
     EEPROM.put(ADDR_SHOW_HOLIDAY, showHoliday);
+    EEPROM.write(ADDR_SHOW_BUCKETS, showBuckets ? 1 : 0);
     EEPROM.commit();
 
     // Check if enabled features have previous data; if not, fetch immediately
@@ -1368,6 +1395,37 @@ void handleTestChime() {
   server.send(200, "application/json", "{\"ok\":true,\"port\":" + String(CHIME_UDP_PORT) + "}");
 }
 
+void handleBuckets() {
+  if (server.hasArg("show")) {
+    showBuckets = (server.arg("show") == "1" || server.arg("show") == "true");
+    EEPROM.write(ADDR_SHOW_BUCKETS, showBuckets ? 1 : 0);
+    EEPROM.commit();
+  }
+
+  int side = 2; // both
+  if (server.hasArg("side")) {
+    String s = server.arg("side");
+    if (s == "left" || s == "hour" || s == "24h") side = BUCKET_LEFT;
+    else if (s == "right" || s == "min" || s == "60m") side = BUCKET_RIGHT;
+  }
+
+  String action = server.hasArg("action") ? server.arg("action") : "";
+  if (action == "drop") {
+    triggerBucketTestDrop(side);
+  } else if (action == "drain") {
+    triggerBucketTestDrain(side);
+  }
+
+  String json = "{";
+  json += "\"enabled\":" + String(showBuckets ? "true" : "false") + ",";
+  json += "\"leftHour\":" + String(waterBuckets[BUCKET_LEFT].displayValue) + ",";
+  json += "\"rightMin\":" + String(waterBuckets[BUCKET_RIGHT].displayValue);
+  json += "}";
+
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.send(200, "application/json", json);
+}
+
 void showStaticIP(String ip) {
   clr();
   int totalWidth = 0;
@@ -1418,13 +1476,43 @@ void setup() {
   gpio_hold_dis((gpio_num_t)CLK_PIN);
 
   initMAX7219();
+  initBuckets();
   sendCmdAll(CMD_SHUTDOWN, 1);
   sendCmdAll(CMD_INTENSITY, 0);
 
   // Load persistent configuration and temperature data
   int magic;
   EEPROM.get(ADDR_MAGIC, magic);
-  if (magic == EEPROM_MAGIC_V5) {
+  if (magic == EEPROM_MAGIC_V6) {
+    EEPROM.get(ADDR_MIN_TEMP, minTemp);
+    EEPROM.get(ADDR_MAX_TEMP, maxTemp);
+    EEPROM.get(ADDR_DISPLAY_POWER, displayPower);
+    EEPROM.get(ADDR_SHOW_12H, show12HourClock);
+    EEPROM.get(ADDR_SHOW_24H, show24HourClock);
+    EEPROM.get(ADDR_SHOW_DATE, showDate);
+    EEPROM.get(ADDR_SHOW_WEATHER, showWeather);
+    EEPROM.get(ADDR_SHOW_HOLIDAY, showHoliday);
+    showBuckets = (EEPROM.read(ADDR_SHOW_BUCKETS) != 0);
+    EEPROM.get(ADDR_AUTO_BRIGHT, autoBrightness);
+    EEPROM.get(ADDR_MANUAL_BRIGHT, manualBrightness);
+    EEPROM.get(ADDR_SHOW_CUSTOM, showCustomText);
+    customText = readEEPROMString(ADDR_CUSTOM_TEXT, 60);
+    EEPROM.get(ADDR_DEEP_SLEEP_EN, enableDeepSleep);
+    EEPROM.get(ADDR_DEEP_SLEEP_ST, deepSleepStart);
+    EEPROM.get(ADDR_DEEP_SLEEP_END, deepSleepEnd);
+    EEPROM.get(ADDR_LAMP_BRIGHT, lampBrightness);
+    if (lampBrightness < 0 || lampBrightness > 15) lampBrightness = 15;
+    EEPROM.get(ADDR_LAMP_COVERAGE, lampCoverage);
+    if (lampCoverage < 10 || lampCoverage > 100) lampCoverage = 100;
+
+    // Validate float and integer bounds from EEPROM to prevent NaN/garbage
+    if (isnan(minTemp) || minTemp < -50.0 || minTemp > 70.0) minTemp = 100.0;
+    if (isnan(maxTemp) || maxTemp < -50.0 || maxTemp > 70.0) maxTemp = -100.0;
+    if (manualBrightness < 0 || manualBrightness > 15) manualBrightness = 1;
+    if (deepSleepStart < 0 || deepSleepStart > 23) deepSleepStart = 3;
+    if (deepSleepEnd < 0 || deepSleepEnd > 23) deepSleepEnd = 7;
+    Serial.println("Restored configs from EEPROM (V6)");
+  } else if (magic == EEPROM_MAGIC_V5) {
     EEPROM.get(ADDR_MIN_TEMP, minTemp);
     EEPROM.get(ADDR_MAX_TEMP, maxTemp);
     EEPROM.get(ADDR_DISPLAY_POWER, displayPower);
@@ -1444,14 +1532,18 @@ void setup() {
     if (lampBrightness < 0 || lampBrightness > 15) lampBrightness = 15;
     EEPROM.get(ADDR_LAMP_COVERAGE, lampCoverage);
     if (lampCoverage < 10 || lampCoverage > 100) lampCoverage = 100;
+    showBuckets = true;
 
-    // Validate float and integer bounds from EEPROM to prevent NaN/garbage
     if (isnan(minTemp) || minTemp < -50.0 || minTemp > 70.0) minTemp = 100.0;
     if (isnan(maxTemp) || maxTemp < -50.0 || maxTemp > 70.0) maxTemp = -100.0;
     if (manualBrightness < 0 || manualBrightness > 15) manualBrightness = 1;
     if (deepSleepStart < 0 || deepSleepStart > 23) deepSleepStart = 3;
     if (deepSleepEnd < 0 || deepSleepEnd > 23) deepSleepEnd = 7;
-    Serial.println("Restored configs from EEPROM (V5)");
+
+    EEPROM.put(ADDR_MAGIC, EEPROM_MAGIC_V6);
+    EEPROM.write(ADDR_SHOW_BUCKETS, showBuckets ? 1 : 0);
+    EEPROM.commit();
+    Serial.println("Upgraded configs from EEPROM (V5 -> V6)");
   } else if (magic == EEPROM_MAGIC_V4) {
     EEPROM.get(ADDR_MIN_TEMP, minTemp);
     EEPROM.get(ADDR_MAX_TEMP, maxTemp);
@@ -1479,11 +1571,12 @@ void setup() {
     if (manualBrightness < 0 || manualBrightness > 15) manualBrightness = 1;
     if (deepSleepEnd < 0 || deepSleepEnd > 23) deepSleepEnd = 7;
 
-    EEPROM.put(ADDR_MAGIC, EEPROM_MAGIC_V5);
+    EEPROM.put(ADDR_MAGIC, EEPROM_MAGIC_V6);
     EEPROM.put(ADDR_DEEP_SLEEP_EN, enableDeepSleep);
     EEPROM.put(ADDR_DEEP_SLEEP_ST, deepSleepStart);
+    EEPROM.write(ADDR_SHOW_BUCKETS, showBuckets ? 1 : 0);
     EEPROM.commit();
-    Serial.println("Upgraded configs from EEPROM (V4 -> V5)");
+    Serial.println("Upgraded configs from EEPROM (V4 -> V6)");
   } else if (magic == EEPROM_MAGIC_V3) {
     EEPROM.get(ADDR_MIN_TEMP, minTemp);
     EEPROM.get(ADDR_MAX_TEMP, maxTemp);
@@ -1511,15 +1604,16 @@ void setup() {
     if (isnan(maxTemp) || maxTemp < -50.0 || maxTemp > 70.0) maxTemp = -100.0;
     if (manualBrightness < 0 || manualBrightness > 15) manualBrightness = 1;
 
-    EEPROM.put(ADDR_MAGIC, EEPROM_MAGIC_V5);
+    EEPROM.put(ADDR_MAGIC, EEPROM_MAGIC_V6);
     EEPROM.put(ADDR_DEEP_SLEEP_EN, enableDeepSleep);
     EEPROM.put(ADDR_DEEP_SLEEP_ST, deepSleepStart);
     EEPROM.put(ADDR_DEEP_SLEEP_END, deepSleepEnd);
     EEPROM.put(ADDR_LAMP_BRIGHT, lampBrightness);
     EEPROM.put(ADDR_LAMP_COVERAGE, lampCoverage);
     EEPROM.write(ADDR_HOURLY_CHIME, hourlyChimeEnabled ? 1 : 0);
+    EEPROM.write(ADDR_SHOW_BUCKETS, showBuckets ? 1 : 0);
     EEPROM.commit();
-    Serial.println("Upgraded configs from EEPROM (V3 -> V5)");
+    Serial.println("Upgraded configs from EEPROM (V3 -> V6)");
   } else if (magic == EEPROM_MAGIC_V2) {
     EEPROM.get(ADDR_MIN_TEMP, minTemp);
     EEPROM.get(ADDR_MAX_TEMP, maxTemp);
@@ -1537,8 +1631,8 @@ void setup() {
     if (isnan(maxTemp) || maxTemp < -50.0 || maxTemp > 70.0) maxTemp = -100.0;
     if (manualBrightness < 0 || manualBrightness > 15) manualBrightness = 1;
 
-    // Save as V5
-    EEPROM.put(ADDR_MAGIC, EEPROM_MAGIC_V5);
+    // Save as V6
+    EEPROM.put(ADDR_MAGIC, EEPROM_MAGIC_V6);
     EEPROM.put(ADDR_AUTO_BRIGHT, autoBrightness);
     EEPROM.put(ADDR_SHOW_CUSTOM, showCustomText);
     writeEEPROMString(ADDR_CUSTOM_TEXT, customText, 60);
@@ -1548,11 +1642,12 @@ void setup() {
     EEPROM.put(ADDR_LAMP_BRIGHT, lampBrightness);
     EEPROM.put(ADDR_LAMP_COVERAGE, lampCoverage);
     EEPROM.write(ADDR_HOURLY_CHIME, hourlyChimeEnabled ? 1 : 0);
+    EEPROM.write(ADDR_SHOW_BUCKETS, showBuckets ? 1 : 0);
     EEPROM.commit();
-    Serial.println("Upgraded configs from EEPROM (V2 -> V5)");
+    Serial.println("Upgraded configs from EEPROM (V2 -> V6)");
   } else {
     // First time initialization
-    EEPROM.put(ADDR_MAGIC, EEPROM_MAGIC_V5);
+    EEPROM.put(ADDR_MAGIC, EEPROM_MAGIC_V6);
     EEPROM.put(ADDR_MIN_TEMP, minTemp);
     EEPROM.put(ADDR_MAX_TEMP, maxTemp);
     EEPROM.put(ADDR_LAST_DAY, 0);
@@ -1572,8 +1667,9 @@ void setup() {
     EEPROM.put(ADDR_LAMP_BRIGHT, lampBrightness);
     EEPROM.put(ADDR_LAMP_COVERAGE, lampCoverage);
     EEPROM.write(ADDR_HOURLY_CHIME, hourlyChimeEnabled ? 1 : 0);
+    EEPROM.write(ADDR_SHOW_BUCKETS, showBuckets ? 1 : 0);
     EEPROM.commit();
-    Serial.println("Initialized EEPROM to V5 defaults");
+    Serial.println("Initialized EEPROM to V6 defaults");
   }
 
   uint8_t chimeByte = EEPROM.read(ADDR_HOURLY_CHIME);
@@ -1625,6 +1721,7 @@ void setup() {
   server.on("/lamp", handleLamp);
   server.on("/lamp/status", handleLamp);
   server.on("/chime/test", handleTestChime);
+  server.on("/buckets", handleBuckets);
   server.begin();
   Serial.println("HTTP server started");
 
@@ -1918,8 +2015,43 @@ void showAnimClock() {
   dy = 0;
   setCol(23, dots ? B00100100 : 0);
   setCol(40, dots ? B00100100 : 0);
-  refreshAll();
-  smartDelay(30);
+
+  if (showBuckets) {
+    int curHour24 = getHour24();
+    updateBuckets(curHour24, m);
+    applyBucketsToScreen(0, scr, NUM_MAX);
+    refreshAll();
+
+    // Non-blocking 30ms frame wait that pumps 4-stage software PWM at ~200 Hz
+    // (1.25ms per phase x 4 phases = 5ms cycle; Stage 4 = 100% user brightness)
+    unsigned long frameStartMs = millis();
+    unsigned long lastPhysicsMs = frameStartMs;
+    unsigned long nextPhaseUs = micros() + 1250UL;
+    int pwmPhase = 1;
+
+    while (millis() - frameStartMs < 30UL) {
+      server.handleClient();
+      checkHourlyChime();
+
+      unsigned long nowMs = millis();
+      if (nowMs - lastPhysicsMs >= 15UL) {
+        lastPhysicsMs = nowMs;
+        updateBuckets(curHour24, m);
+      }
+
+      unsigned long nowUs = micros();
+      if ((long)(nowUs - nextPhaseUs) >= 0) {
+        applyBucketsToScreen(pwmPhase, scr, NUM_MAX);
+        refreshBucketsOnly();
+        pwmPhase = (pwmPhase + 1) & 3;
+        nextPhaseUs = nowUs + 1250UL;
+      }
+      yield();
+    }
+  } else {
+    refreshAll();
+    smartDelay(30);
+  }
 }
 
 // =======================================================================
@@ -2405,6 +2537,7 @@ void enterDeepSleep(unsigned long sleepSeconds) {
   refreshAll();
   sendCmdAll(CMD_DISPLAYTEST, 0);
   sendCmdAll(CMD_SHUTDOWN, 0);
+  deinitMAX7219SPI();
   digitalWrite(CS_PIN, HIGH);
   digitalWrite(CLK_PIN, LOW);
   digitalWrite(DIN_PIN, LOW);

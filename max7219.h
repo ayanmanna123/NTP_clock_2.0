@@ -1,5 +1,12 @@
 // MAX7219 functions by Pawel A. Hernik
 // 2016.12.10 updated for rotated LED Martices, define ROTATE below (0,90 or 270)
+// Hardware SPI fast-path added for smooth 4-stage bucket PWM on ESP32-C3
+
+#if defined(ESP32)
+#include <SPI.h>
+static SPISettings max7219SpiSettings(8000000, MSBFIRST, SPI_MODE0);
+static bool max7219UseHwSpi = false;
+#endif
 
 // MAX7219 commands:
 #define CMD_NOOP   0
@@ -19,24 +26,52 @@
 
 byte scr[NUM_MAX*8 + 8]; // +8 for scrolled char
 
+inline void max7219WriteByte(byte val) {
+#if defined(ESP32)
+  if (max7219UseHwSpi) {
+    SPI.transfer(val);
+    return;
+  }
+#endif
+  shiftOut(DIN_PIN, CLK_PIN, MSBFIRST, val);
+}
+
+inline void max7219BeginTx() {
+#if defined(ESP32)
+  if (max7219UseHwSpi) {
+    SPI.beginTransaction(max7219SpiSettings);
+  }
+#endif
+  digitalWrite(CS_PIN, LOW);
+}
+
+inline void max7219EndTx() {
+  digitalWrite(CS_PIN, HIGH);
+#if defined(ESP32)
+  if (max7219UseHwSpi) {
+    SPI.endTransaction();
+  }
+#endif
+}
+
 void sendCmd(int addr, byte cmd, byte data)
 {
-  digitalWrite(CS_PIN, LOW);
+  max7219BeginTx();
   for (int i = NUM_MAX-1; i>=0; i--) {
-    shiftOut(DIN_PIN, CLK_PIN, MSBFIRST, i==addr ? cmd : 0);
-    shiftOut(DIN_PIN, CLK_PIN, MSBFIRST, i==addr ? data : 0);
+    max7219WriteByte(i==addr ? cmd : 0);
+    max7219WriteByte(i==addr ? data : 0);
   }
-  digitalWrite(CS_PIN, HIGH);
+  max7219EndTx();
 }
 
 void sendCmdAll(byte cmd, byte data)
 {
-  digitalWrite(CS_PIN, LOW);
+  max7219BeginTx();
   for (int i = NUM_MAX-1; i>=0; i--) {
-    shiftOut(DIN_PIN, CLK_PIN, MSBFIRST, cmd);
-    shiftOut(DIN_PIN, CLK_PIN, MSBFIRST, data);
+    max7219WriteByte(cmd);
+    max7219WriteByte(data);
   }
-  digitalWrite(CS_PIN, HIGH);
+  max7219EndTx();
 }
 
 void refresh(int addr) {
@@ -47,17 +82,17 @@ void refresh(int addr) {
 void refreshAllRot270() {
   byte mask = 0x01;
   for (int c = 0; c < 8; c++) {
-    digitalWrite(CS_PIN, LOW);
+    max7219BeginTx();
     for(int i=NUM_MAX-1; i>=0; i--) {
       byte bt = 0;
       for(int b=0; b<8; b++) {
         bt<<=1;
         if(scr[i * 8 + b] & mask) bt|=0x01;
       }
-      shiftOut(DIN_PIN, CLK_PIN, MSBFIRST, CMD_DIGIT0 + c);
-      shiftOut(DIN_PIN, CLK_PIN, MSBFIRST, bt);
+      max7219WriteByte(CMD_DIGIT0 + c);
+      max7219WriteByte(bt);
     }
-    digitalWrite(CS_PIN, HIGH);
+    max7219EndTx();
     mask<<=1;
   }
 }
@@ -65,22 +100,84 @@ void refreshAllRot270() {
 void refreshAllRot90() {
   byte mask = 0x80;
   for (int c = 0; c < 8; c++) {
-    digitalWrite(CS_PIN, LOW);
+    max7219BeginTx();
     for(int i=NUM_MAX-1; i>=0; i--) {
       byte bt = 0;
       for(int b=0; b<8; b++) {
         bt>>=1;
         if(scr[i * 8 + b] & mask) bt|=0x80;
       }
-      shiftOut(DIN_PIN, CLK_PIN, MSBFIRST, CMD_DIGIT0 + c);
-      shiftOut(DIN_PIN, CLK_PIN, MSBFIRST, bt);
+      max7219WriteByte(CMD_DIGIT0 + c);
+      max7219WriteByte(bt);
     }
-    digitalWrite(CS_PIN, HIGH);
+    max7219EndTx();
     mask>>=1;
   }
 }
 
 #define ROTATE 90
+
+// Ultra-fast refresh for ONLY Panel 0 (left bucket) and Panel NUM_MAX-1 (right bucket).
+// Sends CMD_NOOP to middle clock panels so their digits are untouched during PWM cycles.
+void refreshBucketsOnly() {
+#if ROTATE==270
+  byte mask = 0x01;
+  for (int c = 0; c < 8; c++) {
+    max7219BeginTx();
+    for (int i = NUM_MAX-1; i >= 0; i--) {
+      if (i == 0 || i == NUM_MAX - 1) {
+        byte bt = 0;
+        for (int b = 0; b < 8; b++) {
+          bt <<= 1;
+          if (scr[i * 8 + b] & mask) bt |= 0x01;
+        }
+        max7219WriteByte(CMD_DIGIT0 + c);
+        max7219WriteByte(bt);
+      } else {
+        max7219WriteByte(CMD_NOOP);
+        max7219WriteByte(0);
+      }
+    }
+    max7219EndTx();
+    mask <<= 1;
+  }
+#elif ROTATE==90
+  byte mask = 0x80;
+  for (int c = 0; c < 8; c++) {
+    max7219BeginTx();
+    for (int i = NUM_MAX-1; i >= 0; i--) {
+      if (i == 0 || i == NUM_MAX - 1) {
+        byte bt = 0;
+        for (int b = 0; b < 8; b++) {
+          bt >>= 1;
+          if (scr[i * 8 + b] & mask) bt |= 0x80;
+        }
+        max7219WriteByte(CMD_DIGIT0 + c);
+        max7219WriteByte(bt);
+      } else {
+        max7219WriteByte(CMD_NOOP);
+        max7219WriteByte(0);
+      }
+    }
+    max7219EndTx();
+    mask >>= 1;
+  }
+#else
+  for (int c = 0; c < 8; c++) {
+    max7219BeginTx();
+    for (int i = NUM_MAX-1; i >= 0; i--) {
+      if (i == 0 || i == NUM_MAX - 1) {
+        max7219WriteByte(CMD_DIGIT0 + c);
+        max7219WriteByte(scr[i * 8 + c]);
+      } else {
+        max7219WriteByte(CMD_NOOP);
+        max7219WriteByte(0);
+      }
+    }
+    max7219EndTx();
+  }
+#endif
+}
 
 void refreshAll() {
 #if ROTATE==270
@@ -89,12 +186,12 @@ void refreshAll() {
   refreshAllRot90();
 #else
   for (int c = 0; c < 8; c++) {
-    digitalWrite(CS_PIN, LOW);
+    max7219BeginTx();
     for(int i=NUM_MAX-1; i>=0; i--) {
-      shiftOut(DIN_PIN, CLK_PIN, MSBFIRST, CMD_DIGIT0 + c);
-      shiftOut(DIN_PIN, CLK_PIN, MSBFIRST, scr[i * 8 + c]);
+      max7219WriteByte(CMD_DIGIT0 + c);
+      max7219WriteByte(scr[i * 8 + c]);
     }
-    digitalWrite(CS_PIN, HIGH);
+    max7219EndTx();
   }
 #endif
 }
@@ -149,6 +246,10 @@ void initMAX7219()
   pinMode(CLK_PIN, OUTPUT);
   pinMode(CS_PIN, OUTPUT);
   digitalWrite(CS_PIN, HIGH);
+#if defined(ESP32)
+  SPI.begin(CLK_PIN, -1, DIN_PIN, -1);
+  max7219UseHwSpi = true;
+#endif
   sendCmdAll(CMD_DISPLAYTEST, 0);
   sendCmdAll(CMD_SCANLIMIT, 7);
   sendCmdAll(CMD_DECODEMODE, 0);
@@ -156,4 +257,17 @@ void initMAX7219()
   sendCmdAll(CMD_SHUTDOWN, 0);
   clr();
   refreshAll();
+}
+
+void deinitMAX7219SPI()
+{
+#if defined(ESP32)
+  if (max7219UseHwSpi) {
+    SPI.end();
+    max7219UseHwSpi = false;
+  }
+#endif
+  pinMode(DIN_PIN, OUTPUT);
+  pinMode(CLK_PIN, OUTPUT);
+  pinMode(CS_PIN, OUTPUT);
 }
