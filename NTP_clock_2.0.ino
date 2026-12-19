@@ -1869,15 +1869,14 @@ void showSimpleClock() {
 // =======================================================================
 
 void showAnimClock() {
-  byte digPos[6] = {7, 15, 24, 32, 42, 50}; // Shifted each by +2
+  byte digPos[6] = {8, 16, 25, 33, 42, 50}; // Centered on 64-col matrix (8px margins)
   int digHt = 12;
   int num = 6;
   int i;
   
   if (del == 0) {
     byte newDig[6];
-    // In 12-hour mode, suppress leading zero (index 10 is blank); in 24-hour mode show leading zero
-    newDig[0] = (show12HourClock && (h / 10 == 0)) ? 10 : (h / 10);
+    newDig[0] = h / 10; // Always show leading zero for single-digit hours
     newDig[1] = h % 10;
     newDig[2] = m / 10;
     newDig[3] = m % 10;
@@ -1917,8 +1916,8 @@ void showAnimClock() {
     }
   }
   dy = 0;
-  setCol(22, dots ? B00100100 : 0);
-  setCol(39, dots ? B00100100 : 0);
+  setCol(23, dots ? B00100100 : 0);
+  setCol(40, dots ? B00100100 : 0);
   refreshAll();
   smartDelay(30);
 }
