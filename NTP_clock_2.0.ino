@@ -1400,6 +1400,7 @@ void handleBuckets() {
     showBuckets = (server.arg("show") == "1" || server.arg("show") == "true");
     EEPROM.write(ADDR_SHOW_BUCKETS, showBuckets ? 1 : 0);
     EEPROM.commit();
+    updateBrightness();
   }
 
   int side = 2; // both
@@ -1966,7 +1967,7 @@ void showSimpleClock() {
 // =======================================================================
 
 void showAnimClock() {
-  byte digPos[6] = {8, 16, 25, 33, 42, 50}; // Centered on 64-col matrix (8px margins)
+  byte digPos[6] = {8, 16, 25, 33, 42, 50}; // Full 6-panel clock (cols 8..55), 8px panels for buckets
   int digHt = 12;
   int num = 6;
   int i;
@@ -2018,7 +2019,7 @@ void showAnimClock() {
 
   if (showBuckets) {
     int curHour24 = getHour24();
-    updateBuckets(curHour24, m);
+    updateBuckets(curHour24, m, s);
     applyBucketsToScreen(0, scr, NUM_MAX);
     refreshAll();
 
@@ -2036,7 +2037,7 @@ void showAnimClock() {
       unsigned long nowMs = millis();
       if (nowMs - lastPhysicsMs >= 15UL) {
         lastPhysicsMs = nowMs;
-        updateBuckets(curHour24, m);
+        updateBuckets(curHour24, m, s);
       }
 
       unsigned long nowUs = micros();
@@ -2518,9 +2519,21 @@ void updateBrightness() {
   }
 
   // Handle Intensity (only if display is ON)
-  if (currentPowerState && (currentIntensity != lastDisplayIntensity)) {
+  static bool lastBucketDimApplied = false;
+  bool applyBucketDim = showBuckets && !showStopwatch;
+  if (currentPowerState && ((currentIntensity != lastDisplayIntensity) || (applyBucketDim != lastBucketDimApplied))) {
     sendCmdAll(CMD_INTENSITY, currentIntensity);
+    if (applyBucketDim) {
+      // Keep side water buckets gently dimmer than the middle clock panels
+      int bucketIntensity = (currentIntensity > 0) ? ((currentIntensity * 3) / 4) : 0;
+      sendCmd(0, CMD_INTENSITY, bucketIntensity);
+      sendCmd(NUM_MAX - 1, CMD_INTENSITY, bucketIntensity);
+      setBucketNightDimCap(currentIntensity == 0);
+    } else {
+      setBucketNightDimCap(false);
+    }
     lastDisplayIntensity = currentIntensity;
+    lastBucketDimApplied = applyBucketDim;
     Serial.print("Clock brightness updated to: ");
     Serial.println(currentIntensity);
   }

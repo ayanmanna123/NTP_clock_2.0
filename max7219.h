@@ -118,7 +118,7 @@ void refreshAllRot90() {
 #define ROTATE 90
 
 // Ultra-fast refresh for ONLY Panel 0 (left bucket) and Panel NUM_MAX-1 (right bucket).
-// Sends CMD_NOOP to middle clock panels so their digits are untouched during PWM cycles.
+// Sends CMD_NOOP to all 6 middle clock panels (1..6) so digits are untouched during PWM.
 void refreshBucketsOnly() {
 #if ROTATE==270
   byte mask = 0x01;
