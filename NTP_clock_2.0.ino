@@ -676,7 +676,7 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
           </div>
 
           <div class='form-group'>
-            <label for='show_buckets'>Show Side Water Buckets (1-Min)</label>
+            <label for='show_buckets'>Show Side Water Drops</label>
             <label class='switch-container'>
               <input type='checkbox' id='show_buckets' name='buckets' value='1' %BUCKETS_CHECKED%>
               <span class='slider'></span>
@@ -686,7 +686,7 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
           <div style='display: flex; gap: 8px; margin-bottom: 14px;'>
             <button type='button' class='quick-btn' style='flex: 1;' onclick='testBucket("drop","both")'>Test Drop</button>
             <button type='button' class='quick-btn' style='flex: 1;' onclick='testBucket("collide","both")'>Test Collision</button>
-            <button type='button' class='quick-btn' style='flex: 1;' onclick='testBucket("drain","both")'>Test Drain</button>
+            <button type='button' class='quick-btn' style='flex: 1;' onclick='testBucket("drain","both")'>Test Ripple</button>
           </div>
           
           <input type='hidden' name='save_display' value='1'>
@@ -1422,8 +1422,8 @@ void handleBuckets() {
 
   String json = "{";
   json += "\"enabled\":" + String(showBuckets ? "true" : "false") + ",";
-  json += "\"leftSec\":" + String(waterBuckets[BUCKET_LEFT].displayValue) + ",";
-  json += "\"rightSec\":" + String(waterBuckets[BUCKET_RIGHT].displayValue);
+  json += "\"leftCol\":" + String(waterBuckets[BUCKET_LEFT].lastDropX) + ",";
+  json += "\"rightCol\":" + String(waterBuckets[BUCKET_RIGHT].lastDropX);
   json += "}";
 
   server.sendHeader("Access-Control-Allow-Origin", "*");
