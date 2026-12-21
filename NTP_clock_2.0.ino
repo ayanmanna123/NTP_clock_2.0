@@ -2397,51 +2397,126 @@ void showStopwatchTime() {
 
 // =======================================================================
 
-// Isolated clock renderer for Game Mode:
-//   Panels 2..7 (cols 16..63, 48 px) display full-size HH:MM:SS in dig6x8!
+// Isolated animated clock renderer for Game Mode:
+//   Panels 2..7 (cols 16..63, 48 px) display full-size HH:MM:SS in dig6x8
+//   with the exact same non-blocking vertical digit-slide animation (30ms/step).
 //   Panels 0..1 (cols 0..15) are NEVER modified here; refreshes ONLY Panels 2..7.
-void showClockDigitClipped(char ch, int col, const uint8_t *data, int clockMinCol, int clockMaxCol) {
+void showClockDigitClipped(char ch, int col, const uint8_t *data, int clockMinCol, int clockMaxCol, int shiftY) {
+  if (shiftY < -8 || shiftY > 8) return;
   int len = pgm_read_byte(data);
   int w = pgm_read_byte(data + 1 + ch * len);
   for (int i = 0; i < w; i++) {
     int x = col + i;
     if (x >= clockMinCol && x <= clockMaxCol) {
-      scr[x] = pgm_read_byte(data + 1 + ch * len + 1 + i);
+      byte v = pgm_read_byte(data + 1 + ch * len + 1 + i);
+      if (!shiftY)
+        scr[x] = v;
+      else
+        scr[x] |= shiftY > 0 ? (v >> shiftY) : (v << -shiftY);
     }
   }
 }
 
 void showGameClockPanels() {
-  static int lastClockH = -1;
-  static int lastClockM = -1;
-  static int lastClockS = -1;
-  static int lastClockDots = -1;
-
-  if (!gameClockForceRedraw && h == lastClockH && m == lastClockM && s == lastClockS && dots == lastClockDots) {
-    return; // Zero unnecessary SPI traffic when clock pixels haven't changed
-  }
-
-  gameClockForceRedraw = false;
-  lastClockH = h;
-  lastClockM = m;
-  lastClockS = s;
-  lastClockDots = dots;
-
+  static const byte digPos[6] = {16, 24, 33, 41, 50, 58}; // Exact 48 cols (16..63, Panels 2..7)
+  const int digHt = 12;
+  const int num = 6;
   const int clockMinCol = GAME_CLOCK_START * 8;         // 16 (Panel 2)
   const int clockMaxCol = (GAME_CLOCK_END + 1) * 8 - 1; // 63 (Panel 7)
 
+  static unsigned long lastAnimFrameMs = 0;
+  static int lastClockDots = -1;
+
+  byte newDig[6];
+  newDig[0] = h / 10;
+  newDig[1] = h % 10;
+  newDig[2] = m / 10;
+  newDig[3] = m % 10;
+  newDig[4] = s / 10;
+  newDig[5] = s % 10;
+
+  if (gameClockForceRedraw) {
+    gameClockForceRedraw = false;
+    del = 0;
+    for (int i = 0; i < num; i++) {
+      dig[i] = newDig[i];
+      digold[i] = newDig[i];
+      digtrans[i] = 0;
+    }
+    lastClockDots = dots;
+    lastAnimFrameMs = millis();
+
+    clrPanelRange(GAME_CLOCK_START, GAME_CLOCK_END);
+    for (int i = 0; i < num; i++) {
+      showClockDigitClipped(dig[i], digPos[i], dig6x8, clockMinCol, clockMaxCol, 0);
+    }
+    scr[31] = dots ? B00100100 : 0;
+    scr[48] = dots ? B00100100 : 0;
+    refreshPanelRange(GAME_CLOCK_START, GAME_CLOCK_END);
+    return;
+  }
+
+  // Trigger vertical slide transition whenever any digit changes
+  bool digitChanged = false;
+  if (del == 0) {
+    for (int i = 0; i < num; i++) {
+      if (newDig[i] != dig[i]) {
+        digitChanged = true;
+        break;
+      }
+    }
+    if (digitChanged) {
+      del = digHt;
+      for (int i = 0; i < num; i++) {
+        digold[i] = dig[i];
+        dig[i] = newDig[i];
+        digtrans[i] = (dig[i] == digold[i]) ? 0 : digHt;
+      }
+    }
+  }
+
+  bool dotsChanged = (dots != lastClockDots);
+  unsigned long nowMs = millis();
+
+  if (del == 0) {
+    // No slide active: only redraw when blinking colons toggle
+    if (!dotsChanged) return;
+    lastClockDots = dots;
+    scr[31] = dots ? B00100100 : 0;
+    scr[48] = dots ? B00100100 : 0;
+    refreshPanelRange(GAME_CLOCK_START, GAME_CLOCK_END);
+    return;
+  }
+
+  // Step slide animation at 30ms per frame (non-blocking; game keeps running at ~60 Hz)
+  if (!digitChanged && (nowMs - lastAnimFrameMs < 30UL)) {
+    return;
+  }
+  lastAnimFrameMs = nowMs;
+  lastClockDots = dots;
+
   clrPanelRange(GAME_CLOCK_START, GAME_CLOCK_END);
+  del--;
+  if (del == 0) {
+    // Final frame: draw every digit cleanly settled at shiftY = 0
+    for (int i = 0; i < num; i++) {
+      digtrans[i] = 0;
+      showClockDigitClipped(dig[i], digPos[i], dig6x8, clockMinCol, clockMaxCol, 0);
+    }
+  } else {
+    for (int i = 0; i < num; i++) {
+      if (digtrans[i] == 0) {
+        showClockDigitClipped(dig[i], digPos[i], dig6x8, clockMinCol, clockMaxCol, 0);
+      } else {
+        showClockDigitClipped(digold[i], digPos[i], dig6x8, clockMinCol, clockMaxCol, digHt - digtrans[i]);
+        showClockDigitClipped(dig[i], digPos[i], dig6x8, clockMinCol, clockMaxCol, -digtrans[i]);
+        digtrans[i]--;
+      }
+    }
+  }
 
-  // Full-size HH:MM:SS in 6x8 digits shifted +8 cols from normal layout (exact 48 cols: 16..63)
-  showClockDigitClipped(h / 10, 16, dig6x8, clockMinCol, clockMaxCol);
-  showClockDigitClipped(h % 10, 24, dig6x8, clockMinCol, clockMaxCol);
   scr[31] = dots ? B00100100 : 0;
-  showClockDigitClipped(m / 10, 33, dig6x8, clockMinCol, clockMaxCol);
-  showClockDigitClipped(m % 10, 41, dig6x8, clockMinCol, clockMaxCol);
   scr[48] = dots ? B00100100 : 0;
-  showClockDigitClipped(s / 10, 50, dig6x8, clockMinCol, clockMaxCol);
-  showClockDigitClipped(s % 10, 58, dig6x8, clockMinCol, clockMaxCol);
-
   refreshPanelRange(GAME_CLOCK_START, GAME_CLOCK_END);
 }
 
