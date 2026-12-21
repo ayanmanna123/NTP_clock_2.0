@@ -179,6 +179,81 @@ void refreshBucketsOnly() {
 #endif
 }
 
+// Ultra-fast refresh for ONLY a contiguous panel range [firstPanel..lastPanel].
+// Sends CMD_NOOP to all other panels so their displayed contents are untouched.
+void refreshPanelRange(int firstPanel, int lastPanel) {
+  if (firstPanel < 0) firstPanel = 0;
+  if (lastPanel >= NUM_MAX) lastPanel = NUM_MAX - 1;
+  if (firstPanel > lastPanel) return;
+
+#if ROTATE==270
+  byte mask = 0x01;
+  for (int c = 0; c < 8; c++) {
+    max7219BeginTx();
+    for (int i = NUM_MAX-1; i >= 0; i--) {
+      if (i >= firstPanel && i <= lastPanel) {
+        byte bt = 0;
+        for (int b = 0; b < 8; b++) {
+          bt <<= 1;
+          if (scr[i * 8 + b] & mask) bt |= 0x01;
+        }
+        max7219WriteByte(CMD_DIGIT0 + c);
+        max7219WriteByte(bt);
+      } else {
+        max7219WriteByte(CMD_NOOP);
+        max7219WriteByte(0);
+      }
+    }
+    max7219EndTx();
+    mask <<= 1;
+  }
+#elif ROTATE==90
+  byte mask = 0x80;
+  for (int c = 0; c < 8; c++) {
+    max7219BeginTx();
+    for (int i = NUM_MAX-1; i >= 0; i--) {
+      if (i >= firstPanel && i <= lastPanel) {
+        byte bt = 0;
+        for (int b = 0; b < 8; b++) {
+          bt >>= 1;
+          if (scr[i * 8 + b] & mask) bt |= 0x80;
+        }
+        max7219WriteByte(CMD_DIGIT0 + c);
+        max7219WriteByte(bt);
+      } else {
+        max7219WriteByte(CMD_NOOP);
+        max7219WriteByte(0);
+      }
+    }
+    max7219EndTx();
+    mask >>= 1;
+  }
+#else
+  for (int c = 0; c < 8; c++) {
+    max7219BeginTx();
+    for (int i = NUM_MAX-1; i >= 0; i--) {
+      if (i >= firstPanel && i <= lastPanel) {
+        max7219WriteByte(CMD_DIGIT0 + c);
+        max7219WriteByte(scr[i * 8 + c]);
+      } else {
+        max7219WriteByte(CMD_NOOP);
+        max7219WriteByte(0);
+      }
+    }
+    max7219EndTx();
+  }
+#endif
+}
+
+// Clear only a contiguous panel range in scr[] without disturbing other panels.
+void clrPanelRange(int firstPanel, int lastPanel) {
+  if (firstPanel < 0) firstPanel = 0;
+  if (lastPanel >= NUM_MAX) lastPanel = NUM_MAX - 1;
+  for (int i = firstPanel * 8; i < (lastPanel + 1) * 8; i++) {
+    scr[i] = 0;
+  }
+}
+
 void refreshAll() {
 #if ROTATE==270
   refreshAllRot270();

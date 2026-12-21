@@ -132,6 +132,7 @@ bool hasDateData() {
 #define ADDR_LAMP_COVERAGE 108
 #define ADDR_HOURLY_CHIME 112
 #define ADDR_SHOW_BUCKETS 116
+#define ADDR_GAME_HIGHSCORE 120
 
 void writeEEPROMString(int addr, const String &str, int maxLen) {
   int len = str.length();
@@ -255,6 +256,11 @@ float tempFloat1 = 0.0;
 #include "fonts.h"
 #include "max7219.h"
 #include "buckets.h"
+#include "GameEngine.h"
+
+GameEngine ballGame;
+bool gameModeEnabled = false;
+bool gameClockForceRedraw = false;
 
 #define DAY_INTENSITY 1
 #define NIGHT_INTENSITY 0
@@ -274,6 +280,8 @@ const char *password = "kolkata2003"; // Password on network
 // =======================================================================
 
 void checkHourlyChime(); // forward declaration
+void setGameModeActive(bool enable); // forward declaration
+void showGameClockPanels(); // forward declaration
 
 void smartDelay(unsigned long ms) {
   unsigned long start = millis();
@@ -756,6 +764,85 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
         </div>
       </div>
 
+      <div class='card'>
+        <h2>Ball Balancing Game</h2>
+        <div class='form-group' style='margin-bottom: 12px;'>
+          <label for='game-mode-toggle'>
+            <span style='display: block;'>Game Mode (Panels 0–1)</span>
+            <span style='font-size: 0.78rem; color: var(--text-sub);'>Auto-closes side water drops; clock uses Panels 2–7</span>
+          </label>
+          <label class='switch-container'>
+            <input type='checkbox' id='game-mode-toggle' onchange='toggleGameMode(this.checked)' %GAME_MODE_CHECKED%>
+            <span class='slider'></span>
+          </label>
+        </div>
+
+        <div class='form-group' style='margin-bottom: 12px;'>
+          <label for='game-autoplay-toggle'>
+            <span style='display: block;'>Auto-Play (ESP32 AI)</span>
+            <span style='font-size: 0.78rem; color: var(--text-sub);'>ESP32 tracks &amp; plays automatically; turn OFF for manual control</span>
+          </label>
+          <label class='switch-container'>
+            <input type='checkbox' id='game-autoplay-toggle' onchange='toggleAutoPlay(this.checked)' %GAME_AUTOPLAY_CHECKED%>
+            <span class='slider'></span>
+          </label>
+        </div>
+
+        <div style='display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 14px; text-align: center;'>
+          <div style='background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 4px;'>
+            <div style='font-size: 0.68rem; color: var(--text-sub); text-transform: uppercase;'>State</div>
+            <div id='game-state' style='font-size: 0.78rem; font-weight: 700; color: #00f2fe; margin-top: 2px;'>OFF</div>
+          </div>
+          <div style='background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 4px;'>
+            <div style='font-size: 0.68rem; color: var(--text-sub); text-transform: uppercase;'>Score</div>
+            <div id='game-score' style='font-size: 1.05rem; font-weight: 800; color: #f3f4f6;'>0</div>
+          </div>
+          <div style='background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 4px;'>
+            <div style='font-size: 0.68rem; color: var(--text-sub); text-transform: uppercase;'>Best</div>
+            <div id='game-best' style='font-size: 1.05rem; font-weight: 800; color: #fbbf24;'>%GAME_BEST_SCORE%</div>
+          </div>
+          <div style='background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 4px;'>
+            <div style='font-size: 0.68rem; color: var(--text-sub); text-transform: uppercase;'>Speed</div>
+            <div id='game-speed' style='font-size: 0.95rem; font-weight: 700; color: #34d399; margin-top: 2px;'>1.0x</div>
+          </div>
+        </div>
+
+        <button type='button' id='game-start-btn' class='btn' style='margin-bottom: 14px;' onclick='gameStart()'>Start Game</button>
+
+        <div style='display: flex; gap: 12px; margin-bottom: 14px;'>
+          <button type='button' id='game-btn-left' class='quick-btn' style='flex: 1; padding: 14px; font-size: 1.05rem; font-weight: 700; touch-action: none; user-select: none;'
+            onpointerdown='gameHold("left", true)' onpointerup='gameHold("left", false)' onpointercancel='gameHold("left", false)' onpointerleave='gameHold("left", false)'>◄ Left</button>
+          <button type='button' id='game-btn-right' class='quick-btn' style='flex: 1; padding: 14px; font-size: 1.05rem; font-weight: 700; touch-action: none; user-select: none;'
+            onpointerdown='gameHold("right", true)' onpointerup='gameHold("right", false)' onpointercancel='gameHold("right", false)' onpointerleave='gameHold("right", false)'>Right ►</button>
+        </div>
+
+        <div class='range-container' style='margin-top: 0; margin-bottom: 10px;'>
+          <div class='range-label'>
+            <span>Paddle Position (Drag)</span>
+            <span id='game-ctrl-hint' style='font-size: 0.78rem;'>ESP32 AI active</span>
+          </div>
+          <input type='range' id='game-paddle-slider' min='0' max='100' value='50' oninput='gameSlider(this.value)'>
+        </div>
+
+        <details style='margin-top: 6px; font-size: 0.85rem; color: var(--text-sub);'>
+          <summary style='cursor: pointer; color: #00f2fe; font-weight: 600;'>Physics Tuning</summary>
+          <div style='margin-top: 10px; display: flex; flex-direction: column; gap: 10px;'>
+            <div>
+              <div class='range-label'><span>Gravity</span><span id='game-grav-val'>10.5</span></div>
+              <input type='range' id='game-grav-slider' min='6' max='24' step='0.5' value='10.5' oninput='document.getElementById("game-grav-val").innerText=parseFloat(this.value).toFixed(1)'>
+            </div>
+            <div>
+              <div class='range-label'><span>Base Horizontal Speed</span><span id='game-spd-val'>4.2</span></div>
+              <input type='range' id='game-spd-slider' min='2' max='9' step='0.2' value='4.2' oninput='document.getElementById("game-spd-val").innerText=parseFloat(this.value).toFixed(1)'>
+            </div>
+            <div style='display: flex; gap: 8px;'>
+              <button type='button' class='quick-btn' style='flex: 1;' onclick='gameApplyTuning()'>Apply</button>
+              <button type='button' class='quick-btn' style='flex: 1;' onclick='gameResetTuning()'>Defaults</button>
+            </div>
+          </div>
+        </details>
+      </div>
+
       <div class='card full-width'>
         <h2>Advanced Configuration</h2>
         <form action='/update' method='GET'>
@@ -999,7 +1086,198 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
       }
     }
 
+    let gameEnabled = false;
+    let gameAutoPlay = true;
+    let gamePollTimer = null;
+    let gamePollInFlight = false;
+    let holdKeepTimer = null;
+    let activeHoldDir = null;
+    let lastSliderSend = 0;
+
+    function updateGameUI(data) {
+      if (!data) return;
+      gameEnabled = !!data.enabled;
+      if (typeof data.autoPlay === 'boolean') gameAutoPlay = data.autoPlay;
+      const modeToggle = document.getElementById('game-mode-toggle');
+      if (modeToggle) modeToggle.checked = gameEnabled;
+
+      const aiToggle = document.getElementById('game-autoplay-toggle');
+      if (aiToggle) aiToggle.checked = gameAutoPlay;
+
+      const btnL = document.getElementById('game-btn-left');
+      const btnR = document.getElementById('game-btn-right');
+      const psEl = document.getElementById('game-paddle-slider');
+      const hint = document.getElementById('game-ctrl-hint');
+      const manualOn = gameEnabled && !gameAutoPlay;
+      if (btnL) { btnL.disabled = !manualOn; btnL.style.opacity = manualOn ? '1' : '0.45'; }
+      if (btnR) { btnR.disabled = !manualOn; btnR.style.opacity = manualOn ? '1' : '0.45'; }
+      if (psEl) psEl.disabled = !manualOn;
+      if (hint) hint.innerText = gameAutoPlay ? 'ESP32 AI playing automatically' : 'Keys: ◄/► or A/D, Space = Start';
+
+      const bucketToggle = document.getElementById('show_buckets');
+      if (bucketToggle && typeof data.buckets === 'boolean') {
+        bucketToggle.checked = data.buckets;
+      }
+
+      const stateEl = document.getElementById('game-state');
+      const startBtn = document.getElementById('game-start-btn');
+      if (stateEl) {
+        if (!gameEnabled || data.state === 'CLOCK_MODE') stateEl.innerText = 'OFF';
+        else if (data.state === 'GAME_READY') stateEl.innerText = data.countdown ? 'READY!' : 'READY';
+        else if (data.state === 'GAME_PLAYING') stateEl.innerText = 'PLAYING';
+        else if (data.state === 'GAME_OVER') stateEl.innerText = 'OVER';
+        else if (data.state === 'GAME_RESTART') stateEl.innerText = 'RESET';
+      }
+      if (startBtn) {
+        startBtn.disabled = !gameEnabled;
+        startBtn.style.opacity = gameEnabled ? '1' : '0.45';
+        if (data.state === 'GAME_PLAYING' || data.state === 'GAME_OVER' || (data.state === 'GAME_READY' && data.countdown)) {
+          startBtn.innerText = 'Restart Game';
+        } else {
+          startBtn.innerText = 'Start Game';
+        }
+      }
+
+      const sc = document.getElementById('game-score');
+      const bs = document.getElementById('game-best');
+      const sp = document.getElementById('game-speed');
+      if (sc) sc.innerText = data.score;
+      if (bs) bs.innerText = data.best;
+      if (sp) sp.innerText = parseFloat(data.speed || 1).toFixed(2) + 'x';
+
+      if (typeof data.gravity === 'number') {
+        const gs = document.getElementById('game-grav-slider');
+        const gv = document.getElementById('game-grav-val');
+        if (gs && document.activeElement !== gs) { gs.value = data.gravity; gv.innerText = data.gravity.toFixed(1); }
+      }
+      if (typeof data.baseSpeed === 'number') {
+        const ss = document.getElementById('game-spd-slider');
+        const sv = document.getElementById('game-spd-val');
+        if (ss && document.activeElement !== ss) { ss.value = data.baseSpeed; sv.innerText = data.baseSpeed.toFixed(1); }
+      }
+
+      if (typeof data.paddle === 'number') {
+        const ps = document.getElementById('game-paddle-slider');
+        if (ps && document.activeElement !== ps) ps.value = data.paddle;
+      }
+
+      if (gameEnabled && !gamePollTimer) {
+        gamePollTimer = setInterval(pollGameStatus, 350);
+      } else if (!gameEnabled && gamePollTimer) {
+        clearInterval(gamePollTimer);
+        gamePollTimer = null;
+      }
+    }
+
+    function pollGameStatus() {
+      if (gamePollInFlight || activeHoldDir) return;
+      gamePollInFlight = true;
+      fetch('/game/status')
+        .then(r => r.json())
+        .then(data => updateGameUI(data))
+        .catch(() => {})
+        .finally(() => { gamePollInFlight = false; });
+    }
+
+    function toggleGameMode(enable) {
+      fetch('/game?mode=' + (enable ? '1' : '0'))
+        .then(r => r.json())
+        .then(data => updateGameUI(data))
+        .catch(() => alert('Could not reach clock'));
+    }
+
+    function toggleAutoPlay(enable) {
+      fetch('/game?autoplay=' + (enable ? '1' : '0'))
+        .then(r => r.json())
+        .then(data => updateGameUI(data))
+        .catch(() => {});
+    }
+
+    function gameStart() {
+      if (!gameEnabled) return;
+      fetch('/game?action=start')
+        .then(r => r.json())
+        .then(data => updateGameUI(data))
+        .catch(() => {});
+    }
+
+    function gameHold(dir, isDown) {
+      if (!gameEnabled || gameAutoPlay) return;
+      if (isDown) {
+        if (activeHoldDir === dir) return;
+        activeHoldDir = dir;
+        fetch('/game/control?dir=' + dir + '&hold=1&step=' + dir).catch(() => {});
+        if (holdKeepTimer) clearInterval(holdKeepTimer);
+        holdKeepTimer = setInterval(() => {
+          if (activeHoldDir) {
+            fetch('/game/control?dir=' + activeHoldDir + '&hold=1').catch(() => {});
+          }
+        }, 220);
+      } else if (activeHoldDir === dir) {
+        activeHoldDir = null;
+        if (holdKeepTimer) { clearInterval(holdKeepTimer); holdKeepTimer = null; }
+        fetch('/game/control?dir=' + dir + '&hold=0').catch(() => {});
+      }
+    }
+
+    window.addEventListener('pointerup', function() {
+      if (activeHoldDir) gameHold(activeHoldDir, false);
+    });
+    window.addEventListener('pointercancel', function() {
+      if (activeHoldDir) gameHold(activeHoldDir, false);
+    });
+
+    function gameSlider(val) {
+      if (!gameEnabled || gameAutoPlay) return;
+      const now = Date.now();
+      if (now - lastSliderSend < 40) return;
+      lastSliderSend = now;
+      fetch('/game/control?pos=' + parseInt(val)).catch(() => {});
+    }
+
+    function gameApplyTuning() {
+      const g = document.getElementById('game-grav-slider').value;
+      const s = document.getElementById('game-spd-slider').value;
+      fetch('/game/config?gravity=' + encodeURIComponent(g) + '&baseSpeed=' + encodeURIComponent(s))
+        .then(r => r.json())
+        .then(data => updateGameUI(data))
+        .catch(() => {});
+    }
+
+    function gameResetTuning() {
+      fetch('/game/config?reset=1')
+        .then(r => r.json())
+        .then(data => updateGameUI(data))
+        .catch(() => {});
+    }
+
+    document.addEventListener('keydown', function(e) {
+      if (!gameEnabled || e.repeat) return;
+      const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+      if (tag === 'input' || tag === 'textarea') return;
+      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
+        e.preventDefault();
+        gameHold('left', true);
+      } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
+        e.preventDefault();
+        gameHold('right', true);
+      } else if (e.key === ' ' || e.key === 'Enter') {
+        e.preventDefault();
+        gameStart();
+      }
+    });
+
+    document.addEventListener('keyup', function(e) {
+      if (!gameEnabled) return;
+      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
+        gameHold('left', false);
+      } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
+        gameHold('right', false);
+      }
+    });
+
     syncStatus();
+    pollGameStatus();
     setInterval(syncStatus, 2000);
   </script>
 </body>
@@ -1038,6 +1316,9 @@ bool resolveRootToken(const String &tok, const String &uptimeStr, String &out) {
   if (tok == "LAMP_BRIGHTNESS") { out = String(lampBrightness); return true; }
   if (tok == "LAMP_COVERAGE") { out = String(lampCoverage); return true; }
   if (tok == "HOURLY_CHIME_CHECKED") { out = hourlyChimeEnabled ? "checked" : ""; return true; }
+  if (tok == "GAME_MODE_CHECKED") { out = gameModeEnabled ? "checked" : ""; return true; }
+  if (tok == "GAME_AUTOPLAY_CHECKED") { out = ballGame.isAutoPlay() ? "checked" : ""; return true; }
+  if (tok == "GAME_BEST_SCORE") { out = String(ballGame.getHighScore()); return true; }
   return false;
 }
 
@@ -1104,6 +1385,9 @@ void handleUpdate() {
     showWeather = server.hasArg("weather");
     showHoliday = server.hasArg("holiday");
     showBuckets = server.hasArg("buckets");
+    if (showBuckets && gameModeEnabled) {
+      setGameModeActive(false);
+    }
     
     EEPROM.put(ADDR_DISPLAY_POWER, displayPower);
     EEPROM.put(ADDR_SHOW_12H, show12HourClock);
@@ -1399,6 +1683,9 @@ void handleTestChime() {
 void handleBuckets() {
   if (server.hasArg("show")) {
     showBuckets = (server.arg("show") == "1" || server.arg("show") == "true");
+    if (showBuckets && gameModeEnabled) {
+      setGameModeActive(false);
+    }
     EEPROM.write(ADDR_SHOW_BUCKETS, showBuckets ? 1 : 0);
     EEPROM.commit();
     updateBrightness();
@@ -1428,6 +1715,108 @@ void handleBuckets() {
 
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.send(200, "application/json", json);
+}
+
+void setGameModeActive(bool enable) {
+  extern byte del;
+  if (enable) {
+    gameModeEnabled = true;
+    // Automatically turn off side water drops when Game Mode is enabled
+    if (showBuckets) {
+      showBuckets = false;
+      EEPROM.write(ADDR_SHOW_BUCKETS, 0);
+      EEPROM.commit();
+    }
+    lastDisplayIntensity = -1; // Remove bucket night-dimming cap immediately
+    setBucketNightDimCap(false);
+    ballGame.setGameMode(true, scr);
+    gameClockForceRedraw = true;
+  } else {
+    gameModeEnabled = false;
+    ballGame.setGameMode(false, scr);
+    del = 0;
+    lastDisplayIntensity = -1;
+    clr();
+    refreshAll();
+  }
+}
+
+void handleGame() {
+  if (server.hasArg("autoplay")) {
+    bool ai = (server.arg("autoplay") == "1" || server.arg("autoplay") == "true");
+    ballGame.setAutoPlay(ai);
+  }
+
+  if (server.hasArg("toggle")) {
+    setGameModeActive(!gameModeEnabled);
+  } else if (server.hasArg("mode")) {
+    bool en = (server.arg("mode") == "1" || server.arg("mode") == "true");
+    setGameModeActive(en);
+  }
+
+  if (server.hasArg("action")) {
+    String action = server.arg("action");
+    if (action == "start" || action == "restart") {
+      if (!gameModeEnabled) {
+        setGameModeActive(true);
+      }
+      ballGame.startOrRestart();
+    } else if (action == "stop") {
+      setGameModeActive(false);
+    }
+  }
+
+  if (ballGame.consumeHighScoreDirty()) {
+    uint16_t hs = (uint16_t)ballGame.getHighScore();
+    EEPROM.put(ADDR_GAME_HIGHSCORE, hs);
+    EEPROM.commit();
+  }
+
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.send(200, "application/json", ballGame.getStatusJson(showBuckets));
+}
+
+void handleGameStatus() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.send(200, "application/json", ballGame.getStatusJson(showBuckets));
+}
+
+void handleGameControl() {
+  if (gameModeEnabled) {
+    unsigned long nowMs = millis();
+    if (server.hasArg("step")) {
+      String s = server.arg("step");
+      if (s == "left") ballGame.input.queueStepLeft();
+      else if (s == "right") ballGame.input.queueStepRight();
+    }
+    if (server.hasArg("dir") && server.hasArg("hold")) {
+      String d = server.arg("dir");
+      bool active = (server.arg("hold") == "1" || server.arg("hold") == "true");
+      if (d == "left") ballGame.input.setHoldLeft(active, nowMs);
+      else if (d == "right") ballGame.input.setHoldRight(active, nowMs);
+    }
+    if (server.hasArg("pos")) {
+      float norm = constrain(server.arg("pos").toFloat() / 100.0f, 0.0f, 1.0f);
+      ballGame.input.setTargetNormalized(norm);
+    }
+    if (server.hasArg("keep")) {
+      ballGame.input.keepHoldAlive(nowMs);
+    }
+  }
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.send(204, "text/plain", "");
+}
+
+void handleGameConfig() {
+  if (server.hasArg("reset")) {
+    ballGame.resetTuningDefaults();
+  } else {
+    float g = server.hasArg("gravity") ? server.arg("gravity").toFloat() : ballGame.config.gravity;
+    float s = server.hasArg("baseSpeed") ? server.arg("baseSpeed").toFloat() : ballGame.config.initVelX;
+    ballGame.applyTuning(g, s);
+  }
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.send(200, "application/json", ballGame.getStatusJson(showBuckets));
 }
 
 void showStaticIP(String ip) {
@@ -1679,6 +2068,11 @@ void setup() {
   uint8_t chimeByte = EEPROM.read(ADDR_HOURLY_CHIME);
   hourlyChimeEnabled = (chimeByte != 0);
 
+  uint16_t savedHighScore = 0;
+  EEPROM.get(ADDR_GAME_HIGHSCORE, savedHighScore);
+  if (savedHighScore == 0xFFFF || savedHighScore > 9999) savedHighScore = 0;
+  ballGame.begin((int)savedHighScore);
+
   Serial.print("Connecting WiFi ");
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
@@ -1726,6 +2120,10 @@ void setup() {
   server.on("/lamp/status", handleLamp);
   server.on("/chime/test", handleTestChime);
   server.on("/buckets", handleBuckets);
+  server.on("/game", handleGame);
+  server.on("/game/status", handleGameStatus);
+  server.on("/game/control", handleGameControl);
+  server.on("/game/config", handleGameConfig);
   server.begin();
   Serial.println("HTTP server started");
 
@@ -1786,6 +2184,52 @@ void loop() {
     }
     updateBrightness();
     smartDelay(50); // Refresh at ~20Hz to keep centiseconds looking fluid
+    return;
+  }
+
+  if (gameModeEnabled) {
+    if (millis() - dotTime > 500) {
+      dotTime = millis();
+      dots = !dots;
+    }
+
+    // Keep NTP time accurate in background without interrupting gameplay with scrolling text
+    static unsigned long lastGameTimeSyncMs = 0;
+    unsigned long syncInterval = timeSynced ? 600000UL : 30000UL;
+    if (millis() - lastGameTimeSyncMs >= syncInterval) {
+      lastGameTimeSyncMs = millis();
+      getTime();
+    }
+
+    updateBrightness();
+
+    static bool wasDisplayOffInGame = false;
+    if (displayPower) {
+      if (wasDisplayOffInGame) {
+        wasDisplayOffInGame = false;
+        gameClockForceRedraw = true;
+      }
+      if (show12HourClock) {
+        updateTime();
+      } else if (show24HourClock) {
+        updateTime1();
+      }
+      if (show12HourClock || show24HourClock) {
+        showGameClockPanels();
+      }
+      ballGame.tick(scr);
+      if (ballGame.consumeHighScoreDirty()) {
+        uint16_t hs = (uint16_t)ballGame.getHighScore();
+        EEPROM.put(ADDR_GAME_HIGHSCORE, hs);
+        EEPROM.commit();
+      }
+    } else {
+      wasDisplayOffInGame = true;
+      clr();
+      refreshAll();
+      smartDelay(100);
+    }
+    yield();
     return;
   }
 
@@ -1949,6 +2393,56 @@ void showStopwatchTime() {
   setCol(45, B01000000); // Decimal point between Seconds and Centiseconds
 
   refreshAll();
+}
+
+// =======================================================================
+
+// Isolated clock renderer for Game Mode:
+//   Panels 2..7 (cols 16..63, 48 px) display full-size HH:MM:SS in dig6x8!
+//   Panels 0..1 (cols 0..15) are NEVER modified here; refreshes ONLY Panels 2..7.
+void showClockDigitClipped(char ch, int col, const uint8_t *data, int clockMinCol, int clockMaxCol) {
+  int len = pgm_read_byte(data);
+  int w = pgm_read_byte(data + 1 + ch * len);
+  for (int i = 0; i < w; i++) {
+    int x = col + i;
+    if (x >= clockMinCol && x <= clockMaxCol) {
+      scr[x] = pgm_read_byte(data + 1 + ch * len + 1 + i);
+    }
+  }
+}
+
+void showGameClockPanels() {
+  static int lastClockH = -1;
+  static int lastClockM = -1;
+  static int lastClockS = -1;
+  static int lastClockDots = -1;
+
+  if (!gameClockForceRedraw && h == lastClockH && m == lastClockM && s == lastClockS && dots == lastClockDots) {
+    return; // Zero unnecessary SPI traffic when clock pixels haven't changed
+  }
+
+  gameClockForceRedraw = false;
+  lastClockH = h;
+  lastClockM = m;
+  lastClockS = s;
+  lastClockDots = dots;
+
+  const int clockMinCol = GAME_CLOCK_START * 8;         // 16 (Panel 2)
+  const int clockMaxCol = (GAME_CLOCK_END + 1) * 8 - 1; // 63 (Panel 7)
+
+  clrPanelRange(GAME_CLOCK_START, GAME_CLOCK_END);
+
+  // Full-size HH:MM:SS in 6x8 digits shifted +8 cols from normal layout (exact 48 cols: 16..63)
+  showClockDigitClipped(h / 10, 16, dig6x8, clockMinCol, clockMaxCol);
+  showClockDigitClipped(h % 10, 24, dig6x8, clockMinCol, clockMaxCol);
+  scr[31] = dots ? B00100100 : 0;
+  showClockDigitClipped(m / 10, 33, dig6x8, clockMinCol, clockMaxCol);
+  showClockDigitClipped(m % 10, 41, dig6x8, clockMinCol, clockMaxCol);
+  scr[48] = dots ? B00100100 : 0;
+  showClockDigitClipped(s / 10, 50, dig6x8, clockMinCol, clockMaxCol);
+  showClockDigitClipped(s % 10, 58, dig6x8, clockMinCol, clockMaxCol);
+
+  refreshPanelRange(GAME_CLOCK_START, GAME_CLOCK_END);
 }
 
 // =======================================================================
@@ -2523,7 +3017,7 @@ void updateBrightness() {
 
   // Handle Intensity (only if display is ON)
   static bool lastBucketDimApplied = false;
-  bool applyBucketDim = showBuckets && !showStopwatch;
+  bool applyBucketDim = showBuckets && !showStopwatch && !gameModeEnabled;
   if (currentPowerState && ((currentIntensity != lastDisplayIntensity) || (applyBucketDim != lastBucketDimApplied))) {
     sendCmdAll(CMD_INTENSITY, currentIntensity);
     if (applyBucketDim) {
@@ -2577,7 +3071,7 @@ void enterDeepSleep(unsigned long sleepSeconds) {
 }
 
 void checkNightDeepSleep() {
-  if (!enableDeepSleep || !timeSynced || !displayPower || showStopwatch || lampActive) {
+  if (!enableDeepSleep || !timeSynced || !displayPower || showStopwatch || lampActive || gameModeEnabled) {
     return;
   }
 
