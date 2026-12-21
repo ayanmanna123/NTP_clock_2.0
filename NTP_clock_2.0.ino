@@ -256,7 +256,7 @@ float tempFloat1 = 0.0;
 #include "fonts.h"
 #include "max7219.h"
 #include "buckets.h"
-#include "GameEngine.h"
+#include "game.h"
 
 GameEngine ballGame;
 bool gameModeEnabled = false;
