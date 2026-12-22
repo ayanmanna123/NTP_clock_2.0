@@ -793,7 +793,7 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
           </div>
           <div style='background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 4px;'>
             <div style='font-size: 0.65rem; color: var(--text-sub); text-transform: uppercase;'>Balls</div>
-            <div id='game-balls' style='font-size: 0.95rem; font-weight: 800; color: #f472b6;'>1</div>
+            <div id='game-balls' style='font-size: 0.95rem; font-weight: 800; color: #f472b6;'>1/5</div>
           </div>
           <div style='background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 4px;'>
             <div style='font-size: 0.65rem; color: var(--text-sub); text-transform: uppercase;'>Score</div>
@@ -854,22 +854,26 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
             <div>Speed Mult: <b id='lv-gear' style='color:#34d399;'>1.00×</b></div>
             <div>Eff. Tray Spd: <b id='lv-effspd' style='color:#34d399;'>13.0</b></div>
             <div>Target Ball: <b id='lv-uball' style='color:#f472b6;'>#1</b></div>
-            <div>Rebound Blend: <b id='lv-blend' style='color:#f3f4f6;'>45%</b></div>
+            <div>Rebound Blend: <b id='lv-blend' style='color:#f3f4f6;'>0%</b></div>
             <div>State: <b id='lv-state' style='color:#00f2fe;'>CLOCK_MODE</b></div>
 
             <div style='grid-column: 1 / -1; color: #00f2fe; font-weight: 700; margin-top: 6px; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 4px;'>2. Autonomous Difficulty &amp; Physics</div>
             <div>Tray Width: <b id='lv-pw' style='color:#fbbf24;'>3 LEDs</b></div>
             <div>Base Tray Spd: <b id='lv-pspd' style='color:#34d399;'>13.0</b></div>
             <div>Game Speed: <b id='lv-gspd' style='color:#34d399;'>1.00×</b></div>
-            <div>Ball Count: <b id='lv-balls' style='color:#f472b6;'>1</b></div>
+            <div>Ball Count: <b id='lv-balls' style='color:#f472b6;'>1 / 5</b></div>
             <div>Gravity: <b id='lv-grav' style='color:#f3f4f6;'>10.5</b></div>
             <div>Round Goal: <b id='lv-goal' style='color:#f3f4f6;'>0 / 10</b></div>
-            <div style='grid-column: 1 / -1;'>AI Decision: <b id='lv-dec' style='color:#00f2fe;'>TRAINING</b> · Lv.<b id='lv-lvl' style='color:#f3f4f6;'>1</b></div>
+            <div>Stage Time: <b id='lv-stime' style='color:#00f2fe;'>00:00 / 30m</b></div>
+            <div>Stage Ep: <b id='lv-sep' style='color:#f3f4f6;'>0 / 60</b></div>
+            <div>Req Win%: <b id='lv-swr' style='color:#34d399;'>35%</b></div>
+            <div>Level: <b id='lv-lvl' style='color:#f3f4f6;'>1</b></div>
+            <div style='grid-column: 1 / -1;'>AI Decision: <b id='lv-dec' style='color:#00f2fe;'>TRAINING</b></div>
 
             <div style='grid-column: 1 / -1; color: #00f2fe; font-weight: 700; margin-top: 6px; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 4px;'>3. Learning &amp; Memory</div>
-            <div>Alpha (α): <b id='lv-alpha' style='color:#a78bfa;'>0.100</b></div>
-            <div>Epsilon (ε): <b id='lv-eps' style='color:#a78bfa;'>0.900</b></div>
-            <div>Gamma (γ): <b id='lv-gamma' style='color:#a78bfa;'>0.94</b></div>
+            <div>Alpha (α): <b id='lv-alpha' style='color:#a78bfa;'>0.120</b></div>
+            <div>Epsilon (ε): <b id='lv-eps' style='color:#a78bfa;'>0.950</b></div>
+            <div>Gamma (γ): <b id='lv-gamma' style='color:#a78bfa;'>0.95</b></div>
             <div>Brain Known: <b id='lv-know' style='color:#a78bfa;'>0%</b></div>
             <div>Episodes: <b id='lv-ep' style='color:#f3f4f6;'>0</b></div>
             <div>Wins (Rate): <b id='lv-wins' style='color:#34d399;'>0 (0%)</b></div>
@@ -878,7 +882,7 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
             <div>Avg Reward: <b id='lv-avgr' style='color:#f3f4f6;'>0.0</b></div>
             <div>Last Ep R: <b id='lv-lastr' style='color:#f3f4f6;'>0.0</b></div>
             <div>Ball Pos: <b id='lv-bpos' style='color:#f3f4f6;'>0.0,0.0</b></div>
-            <div>NVS Save: <b id='lv-save' style='color:#34d399;'>2016 B</b></div>
+            <div>NVS Save: <b id='lv-save' style='color:#34d399;'>2024 B</b></div>
           </div>
         </details>
 
@@ -1157,6 +1161,21 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
     let activeHoldDir = null;
     let lastSliderSend = 0;
 
+    function formatStageTime(sec) {
+      sec = Math.max(0, Math.floor(sec || 0));
+      const h = Math.floor(sec / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      const s = sec % 60;
+      if (h > 0) return h + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+      return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+    }
+
+    function formatReqTime(sec) {
+      sec = Math.max(0, Math.floor(sec || 0));
+      const mins = Math.round(sec / 60);
+      return mins + 'm';
+    }
+
     function updateGameUI(data) {
       if (!data) return;
       gameEnabled = !!data.enabled;
@@ -1185,10 +1204,11 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
       if (psEl) psEl.disabled = !manualOn;
       if (hint) {
         if (gameAIMode === 'rl') {
-          const dec = data.aiDecision ? (' · AI: ' + data.aiDecision) : '';
+          const dec = data.aiDecision ? (' · ' + data.aiDecision) : '';
           const tw = data.paddleW ? (' · Tray:' + data.paddleW + 'px') : '';
-          const tg = (typeof data.trayGear === 'number') ? (' @' + parseFloat(data.paddleSpeed || 13).toFixed(1) + '×' + data.trayGear.toFixed(2)) : '';
-          hint.innerText = 'Full AI' + tw + tg + dec;
+          const reqSec = (typeof data.stageReqSec === 'number') ? data.stageReqSec : 0;
+          const stTxt = (reqSec > 0) ? (' · ' + formatStageTime(data.stageSec) + '/' + formatReqTime(reqSec)) : ' · MAX';
+          hint.innerText = 'Pure RL' + tw + stTxt + dec;
         }
         else if (gameAIMode === 'smart') hint.innerText = 'Smart predictive AI active';
         else hint.innerText = 'Keys: ◄/► or A/D, Space = Start';
@@ -1229,28 +1249,37 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
       if (bs) bs.innerText = data.best;
       if (sp) sp.innerText = parseFloat(data.speed || 1).toFixed(2) + 'x';
       if (lv) lv.innerText = data.level || 1;
-      if (bl) bl.innerText = data.balls || 1;
+      if (bl) bl.innerText = (data.balls || 1) + '/5';
       if (ep) ep.innerText = (data.ep || 0) + ' / ' + (data.aiWins || 0);
       if (eps) eps.innerText = parseFloat(data.eps || 0).toFixed(2) + ' / ' + (data.knowledge || 0) + '%';
+
+      const reqSec = (typeof data.stageReqSec === 'number') ? data.stageReqSec : 0;
+      const stageTimeStr = (reqSec > 0) ? (formatStageTime(data.stageSec) + ' / ' + formatReqTime(reqSec)) : 'MAX STAGE';
+      const stageEpStr = (reqSec > 0) ? ((data.stageEp || 0) + ' / ' + (data.stageReqEp || 60)) : String(data.stageEp || 0);
+      const stageWrStr = (reqSec > 0) ? ((typeof data.stageReqWr === 'number' ? data.stageReqWr : 35) + '%') : 'MAX';
+      const blendVal = (typeof data.reboundBlend === 'number') ? data.reboundBlend : 0;
 
       const setTxt = (id, val) => { const e = document.getElementById(id); if (e) e.innerText = val; };
       setTxt('lv-dir', data.trayAction || 'STAY');
       setTxt('lv-gear', parseFloat(data.trayGear || 1).toFixed(2) + '×');
       setTxt('lv-effspd', parseFloat(data.trayEffSpd || 0).toFixed(1) + ' c/s');
       setTxt('lv-uball', '#' + (data.urgentBall || 1) + ' of ' + (data.balls || 1));
-      setTxt('lv-blend', (data.reboundBlend || 45) + '%');
+      setTxt('lv-blend', blendVal + '%');
       setTxt('lv-state', data.state || 'CLOCK_MODE');
       setTxt('lv-pw', (data.paddleW || 3) + ' LEDs (min ' + (data.minTrayW || 1) + ')');
       setTxt('lv-pspd', parseFloat(data.paddleSpeed || 13).toFixed(1) + ' c/s');
       setTxt('lv-gspd', parseFloat(data.speed || 1).toFixed(2) + '×');
-      setTxt('lv-balls', data.balls || 1);
+      setTxt('lv-balls', (data.balls || 1) + ' / 5');
       setTxt('lv-grav', parseFloat(data.gravity || 10.5).toFixed(1));
       setTxt('lv-goal', (data.score || 0) + ' / ' + (data.target || 10));
+      setTxt('lv-stime', stageTimeStr);
+      setTxt('lv-sep', stageEpStr);
+      setTxt('lv-swr', stageWrStr);
       setTxt('lv-dec', data.aiDecision || 'TRAINING');
       setTxt('lv-lvl', data.level || 1);
-      setTxt('lv-alpha', parseFloat(data.alpha || 0.1).toFixed(3));
-      setTxt('lv-eps', parseFloat(data.eps || 0.9).toFixed(3));
-      setTxt('lv-gamma', parseFloat(data.gamma || 0.94).toFixed(2));
+      setTxt('lv-alpha', parseFloat(data.alpha || 0.12).toFixed(3));
+      setTxt('lv-eps', parseFloat(data.eps || 0.95).toFixed(3));
+      setTxt('lv-gamma', parseFloat(data.gamma || 0.95).toFixed(2));
       setTxt('lv-know', (data.knowledge || 0) + '%');
       setTxt('lv-ep', data.ep || 0);
       setTxt('lv-wins', (data.aiWins || 0) + ' (' + (data.winRate || 0) + '%)');
@@ -1259,7 +1288,7 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
       setTxt('lv-avgr', parseFloat(data.avgR || 0).toFixed(1));
       setTxt('lv-lastr', parseFloat(data.lastEpR || 0).toFixed(1));
       setTxt('lv-bpos', parseFloat(data.ballX || 0).toFixed(1) + ',' + parseFloat(data.ballY || 0).toFixed(1));
-      setTxt('lv-save', (data.saveBytes || 2016) + ' B' + (data.saved ? ' (restored)' : ''));
+      setTxt('lv-save', (data.saveBytes || 2024) + ' B' + (data.saved ? ' (restored)' : ''));
 
       if (typeof data.gravity === 'number') {
         const gs = document.getElementById('game-grav-slider');
