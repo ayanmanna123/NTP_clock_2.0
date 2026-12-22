@@ -280,7 +280,7 @@ const char *password = "kolkata2003"; // Password on network
 // =======================================================================
 
 void checkHourlyChime(); // forward declaration
-void setGameModeActive(bool enable); // forward declaration
+void setGameModeActive(bool enable, bool persist = true); // forward declaration
 void showGameClockPanels(); // forward declaration
 
 void smartDelay(unsigned long ms) {
@@ -778,33 +778,55 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
         </div>
 
         <div class='form-group' style='margin-bottom: 12px;'>
-          <label for='game-autoplay-toggle'>
-            <span style='display: block;'>Auto-Play (ESP32 AI)</span>
-            <span style='font-size: 0.78rem; color: var(--text-sub);'>ESP32 tracks &amp; plays automatically; turn OFF for manual control</span>
-          </label>
-          <label class='switch-container'>
-            <input type='checkbox' id='game-autoplay-toggle' onchange='toggleAutoPlay(this.checked)' %GAME_AUTOPLAY_CHECKED%>
-            <span class='slider'></span>
-          </label>
+          <label style='flex: none; padding-right: 10px;'>AI Mode</label>
+          <div style='display: flex; gap: 6px; flex: 1;'>
+            <button type='button' id='ai-mode-rl' class='quick-btn' style='flex: 1; padding: 7px 6px; font-size: 0.8rem;' onclick='setAIMode("rl")'>RL Train</button>
+            <button type='button' id='ai-mode-smart' class='quick-btn' style='flex: 1; padding: 7px 6px; font-size: 0.8rem;' onclick='setAIMode("smart")'>Smart AI</button>
+            <button type='button' id='ai-mode-manual' class='quick-btn' style='flex: 1; padding: 7px 6px; font-size: 0.8rem;' onclick='setAIMode("manual")'>Manual</button>
+          </div>
         </div>
 
-        <div style='display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 14px; text-align: center;'>
+        <div style='display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 10px; text-align: center;'>
           <div style='background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 4px;'>
-            <div style='font-size: 0.68rem; color: var(--text-sub); text-transform: uppercase;'>State</div>
-            <div id='game-state' style='font-size: 0.78rem; font-weight: 700; color: #00f2fe; margin-top: 2px;'>OFF</div>
+            <div style='font-size: 0.65rem; color: var(--text-sub); text-transform: uppercase;'>Level</div>
+            <div id='game-level' style='font-size: 0.95rem; font-weight: 800; color: #00f2fe;'>1</div>
           </div>
           <div style='background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 4px;'>
-            <div style='font-size: 0.68rem; color: var(--text-sub); text-transform: uppercase;'>Score</div>
-            <div id='game-score' style='font-size: 1.05rem; font-weight: 800; color: #f3f4f6;'>0</div>
+            <div style='font-size: 0.65rem; color: var(--text-sub); text-transform: uppercase;'>Balls</div>
+            <div id='game-balls' style='font-size: 0.95rem; font-weight: 800; color: #f472b6;'>1/3</div>
           </div>
           <div style='background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 4px;'>
-            <div style='font-size: 0.68rem; color: var(--text-sub); text-transform: uppercase;'>Best</div>
-            <div id='game-best' style='font-size: 1.05rem; font-weight: 800; color: #fbbf24;'>%GAME_BEST_SCORE%</div>
+            <div style='font-size: 0.65rem; color: var(--text-sub); text-transform: uppercase;'>Score</div>
+            <div id='game-score' style='font-size: 0.95rem; font-weight: 800; color: #f3f4f6;'>0/10</div>
           </div>
           <div style='background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 4px;'>
-            <div style='font-size: 0.68rem; color: var(--text-sub); text-transform: uppercase;'>Speed</div>
-            <div id='game-speed' style='font-size: 0.95rem; font-weight: 700; color: #34d399; margin-top: 2px;'>1.0x</div>
+            <div style='font-size: 0.65rem; color: var(--text-sub); text-transform: uppercase;'>Speed</div>
+            <div id='game-speed' style='font-size: 0.95rem; font-weight: 800; color: #34d399;'>1.00x</div>
           </div>
+        </div>
+
+        <div style='display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; text-align: center;'>
+          <div style='background: rgba(0,0,0,0.22); border: 1px solid rgba(255,255,255,0.05); border-radius: 10px; padding: 6px 4px;'>
+            <div style='font-size: 0.62rem; color: var(--text-sub); text-transform: uppercase;'>State</div>
+            <div id='game-state' style='font-size: 0.75rem; font-weight: 700; color: #00f2fe;'>OFF</div>
+          </div>
+          <div style='background: rgba(0,0,0,0.22); border: 1px solid rgba(255,255,255,0.05); border-radius: 10px; padding: 6px 4px;'>
+            <div style='font-size: 0.62rem; color: var(--text-sub); text-transform: uppercase;'>Ep / Wins</div>
+            <div id='game-ep' style='font-size: 0.78rem; font-weight: 700; color: #f3f4f6;'>0 / 0</div>
+          </div>
+          <div style='background: rgba(0,0,0,0.22); border: 1px solid rgba(255,255,255,0.05); border-radius: 10px; padding: 6px 4px;'>
+            <div style='font-size: 0.62rem; color: var(--text-sub); text-transform: uppercase;'>ε / Brain</div>
+            <div id='game-eps' style='font-size: 0.78rem; font-weight: 700; color: #a78bfa;'>0.85 / 0%</div>
+          </div>
+          <div style='background: rgba(0,0,0,0.22); border: 1px solid rgba(255,255,255,0.05); border-radius: 10px; padding: 6px 4px;'>
+            <div style='font-size: 0.62rem; color: var(--text-sub); text-transform: uppercase;'>Best</div>
+            <div id='game-best' style='font-size: 0.85rem; font-weight: 800; color: #fbbf24;'>%GAME_BEST_SCORE%</div>
+          </div>
+        </div>
+
+        <div style='display: flex; gap: 8px; margin-bottom: 12px;'>
+          <button type='button' id='game-train-btn' class='quick-btn' style='flex: 1; padding: 10px; border-color: rgba(0,242,254,0.35); color: #00f2fe; font-weight: 600;' onclick='trainRL(25)'>⚡ Train +25 Ep</button>
+          <button type='button' id='game-resetai-btn' class='quick-btn' style='flex: 1; padding: 10px; border-color: rgba(239,68,68,0.45); color: #fca5a5; font-weight: 600;' onclick='resetRL()'>↺ Learn From 0</button>
         </div>
 
         <button type='button' id='game-start-btn' class='btn' style='margin-bottom: 14px;' onclick='gameStart()'>Start Game</button>
@@ -1088,6 +1110,7 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
 
     let gameEnabled = false;
     let gameAutoPlay = true;
+    let gameAIMode = 'rl';
     let gamePollTimer = null;
     let gamePollInFlight = false;
     let holdKeepTimer = null;
@@ -1098,21 +1121,33 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
       if (!data) return;
       gameEnabled = !!data.enabled;
       if (typeof data.autoPlay === 'boolean') gameAutoPlay = data.autoPlay;
+      if (typeof data.aiMode === 'string') gameAIMode = data.aiMode;
       const modeToggle = document.getElementById('game-mode-toggle');
       if (modeToggle) modeToggle.checked = gameEnabled;
 
-      const aiToggle = document.getElementById('game-autoplay-toggle');
-      if (aiToggle) aiToggle.checked = gameAutoPlay;
+      ['rl', 'smart', 'manual'].forEach(m => {
+        const el = document.getElementById('ai-mode-' + m);
+        if (!el) return;
+        const active = (gameAIMode === m);
+        el.style.background = active ? 'linear-gradient(135deg, #00f2fe 0%, #4facfe 100%)' : 'rgba(255,255,255,0.06)';
+        el.style.color = active ? '#08090c' : '#f3f4f6';
+        el.style.fontWeight = active ? '700' : '500';
+        el.style.borderColor = active ? '#00f2fe' : 'rgba(255,255,255,0.12)';
+      });
 
       const btnL = document.getElementById('game-btn-left');
       const btnR = document.getElementById('game-btn-right');
       const psEl = document.getElementById('game-paddle-slider');
       const hint = document.getElementById('game-ctrl-hint');
-      const manualOn = gameEnabled && !gameAutoPlay;
+      const manualOn = gameEnabled && (gameAIMode === 'manual');
       if (btnL) { btnL.disabled = !manualOn; btnL.style.opacity = manualOn ? '1' : '0.45'; }
       if (btnR) { btnR.disabled = !manualOn; btnR.style.opacity = manualOn ? '1' : '0.45'; }
       if (psEl) psEl.disabled = !manualOn;
-      if (hint) hint.innerText = gameAutoPlay ? 'ESP32 AI playing automatically' : 'Keys: ◄/► or A/D, Space = Start';
+      if (hint) {
+        if (gameAIMode === 'rl') hint.innerText = 'RL AI training (wins increase speed & balls)';
+        else if (gameAIMode === 'smart') hint.innerText = 'Smart predictive AI active';
+        else hint.innerText = 'Keys: ◄/► or A/D, Space = Start';
+      }
 
       const bucketToggle = document.getElementById('show_buckets');
       if (bucketToggle && typeof data.buckets === 'boolean') {
@@ -1141,9 +1176,17 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
       const sc = document.getElementById('game-score');
       const bs = document.getElementById('game-best');
       const sp = document.getElementById('game-speed');
-      if (sc) sc.innerText = data.score;
+      const lv = document.getElementById('game-level');
+      const bl = document.getElementById('game-balls');
+      const ep = document.getElementById('game-ep');
+      const eps = document.getElementById('game-eps');
+      if (sc) sc.innerText = data.score + '/' + (data.target || 10);
       if (bs) bs.innerText = data.best;
       if (sp) sp.innerText = parseFloat(data.speed || 1).toFixed(2) + 'x';
+      if (lv) lv.innerText = data.level || 1;
+      if (bl) bl.innerText = (data.balls || 1) + '/3';
+      if (ep) ep.innerText = (data.ep || 0) + ' / ' + (data.aiWins || 0);
+      if (eps) eps.innerText = parseFloat(data.eps || 0).toFixed(2) + ' / ' + (data.knowledge || 0) + '%';
 
       if (typeof data.gravity === 'number') {
         const gs = document.getElementById('game-grav-slider');
@@ -1186,11 +1229,33 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
         .catch(() => alert('Could not reach clock'));
     }
 
-    function toggleAutoPlay(enable) {
-      fetch('/game?autoplay=' + (enable ? '1' : '0'))
+    function setAIMode(mode) {
+      fetch('/game?aimode=' + encodeURIComponent(mode))
         .then(r => r.json())
         .then(data => updateGameUI(data))
         .catch(() => {});
+    }
+
+    function trainRL(eps) {
+      const btn = document.getElementById('game-train-btn');
+      if (btn) { btn.disabled = true; btn.innerText = 'Training...'; }
+      fetch('/game?train=' + parseInt(eps))
+        .then(r => r.json())
+        .then(data => updateGameUI(data))
+        .catch(() => {})
+        .finally(() => { if (btn) { btn.disabled = false; btn.innerText = '⚡ Train +25 Ep'; } });
+    }
+
+    function resetRL() {
+      if (!confirm('Reset the AI brain and start learning from Level 1 (0 episodes)?')) return;
+      fetch('/game?reset_ai=1')
+        .then(r => r.json())
+        .then(data => updateGameUI(data))
+        .catch(() => {});
+    }
+
+    function toggleAutoPlay(enable) {
+      setAIMode(enable ? 'rl' : 'manual');
     }
 
     function gameStart() {
@@ -1717,7 +1782,7 @@ void handleBuckets() {
   server.send(200, "application/json", json);
 }
 
-void setGameModeActive(bool enable) {
+void setGameModeActive(bool enable, bool persist) {
   extern byte del;
   if (enable) {
     gameModeEnabled = true;
@@ -1739,12 +1804,32 @@ void setGameModeActive(bool enable) {
     clr();
     refreshAll();
   }
+  if (persist) {
+    ballGame.saveToFlash(gameModeEnabled);
+  }
 }
 
 void handleGame() {
-  if (server.hasArg("autoplay")) {
+  if (server.hasArg("aimode")) {
+    String m = server.arg("aimode");
+    if (m == "rl") ballGame.setAIMode(AI_RL);
+    else if (m == "smart") ballGame.setAIMode(AI_SMART);
+    else if (m == "manual") ballGame.setAIMode(AI_MANUAL);
+  } else if (server.hasArg("autoplay")) {
     bool ai = (server.arg("autoplay") == "1" || server.arg("autoplay") == "true");
     ballGame.setAutoPlay(ai);
+  }
+
+  if (server.hasArg("reset_ai")) {
+    ballGame.resetAIBrain();
+    if (!gameModeEnabled) {
+      setGameModeActive(true, false); // Start live immediately from Level 1
+    }
+  }
+
+  if (server.hasArg("train")) {
+    int eps = server.arg("train").toInt();
+    ballGame.trainHeadlessEpisodes(eps);
   }
 
   if (server.hasArg("toggle")) {
@@ -1770,6 +1855,10 @@ void handleGame() {
     uint16_t hs = (uint16_t)ballGame.getHighScore();
     EEPROM.put(ADDR_GAME_HIGHSCORE, hs);
     EEPROM.commit();
+  }
+
+  if (ballGame.consumeSaveRequest(millis())) {
+    ballGame.saveToFlash(gameModeEnabled);
   }
 
   server.sendHeader("Access-Control-Allow-Origin", "*");
@@ -2072,6 +2161,21 @@ void setup() {
   EEPROM.get(ADDR_GAME_HIGHSCORE, savedHighScore);
   if (savedHighScore == 0xFFFF || savedHighScore > 9999) savedHighScore = 0;
   ballGame.begin((int)savedHighScore);
+  if (ballGame.loadFromFlash()) {
+    Serial.print("Restored RL Brain from NVS: Lv.");
+    Serial.print(ballGame.getLevel());
+    Serial.print(" Balls=");
+    Serial.print(ballGame.getActiveBalls());
+    Serial.print(" Speed=");
+    Serial.print(ballGame.getLevelSpeed(), 2);
+    Serial.print("x Ep=");
+    Serial.print(ballGame.rlAgent.episodes);
+    Serial.print(" Knowledge=");
+    Serial.print(ballGame.rlAgent.getKnowledgePercent());
+    Serial.println("%");
+  } else {
+    Serial.println("No saved RL brain found; starting fresh");
+  }
 
   Serial.print("Connecting WiFi ");
   WiFi.mode(WIFI_STA);
@@ -2133,6 +2237,11 @@ void setup() {
     smartDelay(6000);
     clr();
     refreshAll();
+  }
+
+  // Resume Game Mode automatically after power cut if it was ON
+  if (ballGame.getSavedGameModeOn()) {
+    setGameModeActive(true, false);
   }
 }
 // =======================================================================
@@ -2222,6 +2331,9 @@ void loop() {
         uint16_t hs = (uint16_t)ballGame.getHighScore();
         EEPROM.put(ADDR_GAME_HIGHSCORE, hs);
         EEPROM.commit();
+      }
+      if (ballGame.consumeSaveRequest(millis())) {
+        ballGame.saveToFlash(gameModeEnabled);
       }
     } else {
       wasDisplayOffInGame = true;
