@@ -1186,6 +1186,17 @@ public:
     }
   }
 
+  // Pick the largest matching clock-style font that fits cleanly inside 16 columns:
+  //   0..99   -> dig6x8 (exact clock font! 1 digit=6px, 2 digits=13px)
+  //   100..999 -> dig4x8 (3 digits=14px)
+  //   1000+   -> dig3x8 (4 digits=15px)
+  const uint8_t *pickClockScoreFont(int number, const uint8_t *fallbackFont) const {
+    (void)fallbackFont;
+    if (number < 100)  return dig6x8;
+    if (number < 1000) return dig4x8;
+    return dig3x8;
+  }
+
   void renderReady(byte *screenBuf,
                    bool countdownActive,
                    unsigned long countdownElapsedMs,
@@ -1193,16 +1204,18 @@ public:
                    int ballX, int ballY,
                    int paddleDrawX, int paddleY, int paddleWidth,
                    const uint8_t *digitFont) const {
+    (void)digitFont;
     clearArea(screenBuf);
-    drawPaddle(screenBuf, paddleDrawX, paddleY, paddleWidth);
 
     if (!countdownActive) {
+      drawPaddle(screenBuf, paddleDrawX, paddleY, paddleWidth);
       setPixel(screenBuf, ballX, ballY, true);
       if (((millis() / 450UL) & 1UL) == 0UL) {
         setPixel(screenBuf, 0, 0, true);
         setPixel(screenBuf, GAME_WIDTH - 1, 0, true);
       }
     } else {
+      // During 3-2-1 countdown: hide tray completely & show full-size clock font (dig6x8)!
       unsigned long stepMs = countdownTotalMs / 3UL;
       if (stepMs < 1UL) stepMs = 1UL;
       int num = 3 - (int)(countdownElapsedMs / stepMs);
@@ -1211,10 +1224,8 @@ public:
 
       unsigned long inStep = countdownElapsedMs % stepMs;
       if (inStep < stepMs - 70UL) {
-        drawCenteredNumber(screenBuf, num, digitFont);
+        drawCenteredNumber(screenBuf, num, dig6x8);
       }
-      clearRow(screenBuf, paddleY);
-      drawPaddle(screenBuf, paddleDrawX, paddleY, paddleWidth);
     }
 
     flushGamePanels();
@@ -1258,31 +1269,31 @@ public:
     flushGamePanels();
   }
 
+  // Full-size clock-font score display (NO tray, NO bottom bar obstructing digits!):
+  //   0..220ms: brief flash (row 0 on win, row 7 on miss)
+  //   220ms+:   full-size centered clock font (dig6x8 for 0..99, dig4x8 for 100..999)
+  //             + subtle top-corner blink on win / new best score
   void renderGameOver(byte *screenBuf,
                       int score,
                       int bestScore,
                       bool aiWon,
                       unsigned long elapsedMs,
-                      const uint8_t *digitFont) const {
+                      const uint8_t *digitFont,
+                      int target = 0) const {
+    (void)target;
     clearArea(screenBuf);
 
-    if (elapsedMs < 380UL) {
-      if (((elapsedMs / 95UL) & 1UL) == 0UL) {
+    if (elapsedMs < 220UL) {
+      if (((elapsedMs / 75UL) & 1UL) == 0UL) {
         int flashRow = aiWon ? 0 : (GAME_HEIGHT - 1);
         for (int x = 0; x < GAME_WIDTH; x++) {
           setPixel(screenBuf, x, flashRow, true);
         }
       }
-    } else if (elapsedMs < 820UL) {
-      int filled = score;
-      if (filled > GAME_WIDTH) filled = GAME_WIDTH;
-      int progress = (int)(((elapsedMs - 380UL) * (unsigned long)(filled + 1)) / 380UL);
-      if (progress > filled) progress = filled;
-      for (int x = 0; x < progress; x++) {
-        setPixel(screenBuf, x, GAME_HEIGHT - 1, true);
-      }
     } else {
-      drawCenteredNumber(screenBuf, score, digitFont);
+      const uint8_t *scoreFont = pickClockScoreFont(score, digitFont);
+      drawCenteredNumber(screenBuf, score, scoreFont);
+
       if ((aiWon || (score > 0 && score >= bestScore)) && ((elapsedMs / 300UL) & 1UL) == 0UL) {
         setPixel(screenBuf, 0, 0, true);
         setPixel(screenBuf, GAME_WIDTH - 1, 0, true);
@@ -1292,16 +1303,17 @@ public:
     flushGamePanels();
   }
 
-  void renderRestart(byte *screenBuf, unsigned long elapsedMs, unsigned long totalMs) const {
+  // Clean restart transition without any thick full-height column sweep
+  void renderRestart(byte *screenBuf,
+                     unsigned long elapsedMs,
+                     unsigned long totalMs,
+                     int paddleDrawX = -1,
+                     int paddleY = GAME_HEIGHT - 1,
+                     int paddleWidth = 0) const {
     clearArea(screenBuf);
     if (totalMs < 1UL) totalMs = 1UL;
-    int col = (int)((elapsedMs * GAME_WIDTH) / totalMs);
-    if (col >= GAME_WIDTH) col = GAME_WIDTH - 1;
-    for (int y = 0; y < GAME_HEIGHT; y++) {
-      setPixel(screenBuf, col, y, true);
-      if (col > 0 && ((y + col) & 1) == 0) {
-        setPixel(screenBuf, col - 1, y, true);
-      }
+    if (paddleDrawX >= 0 && paddleWidth > 0 && ((elapsedMs / 90UL) & 1UL) == 0UL) {
+      drawPaddle(screenBuf, paddleDrawX, paddleY, paddleWidth);
     }
     flushGamePanels();
   }
@@ -2283,31 +2295,44 @@ private:
   }
 
   void spawnBallsInto(BallPhysics *arr, int count, float spdMult, float baseCenterX) {
+    (void)baseCenterX; // Fully randomized spawn positions (no fixed memorizable start!)
     for (int i = 0; i < GAME_MAX_BALLS; i++) arr[i].active = false;
     if (count < 1) count = 1;
     if (count > GAME_MAX_BALLS) count = GAME_MAX_BALLS;
 
-    // Uniformly spread X & vertical arc phase across all count balls so 5+ balls juggle smoothly
+    const float minX = 1.0f;
+    const float maxX = (float)(config.arenaWidth - 2);
+    const float minY = 0.8f;
+    const float maxY = (float)config.paddleY - 2.2f; // Rows 0.8..4.8: fair reaction height
+    const float gScale = clampF(sqrtf(fmaxf(2.0f, config.gravity) / 10.5f), 0.50f, 2.50f);
+
     for (int i = 0; i < count; i++) {
-      float startX;
-      float startY;
-      if (count == 1) {
-        startX = baseCenterX;
-        startY = (float)config.paddleY - 1.5f;
-      } else {
-        float frac = (float)i / (float)(count - 1);
-        float phase = (float)i / (float)count;
-        startX = 1.5f + frac * (float)(config.arenaWidth - 3);
-        startY = 0.8f + phase * 4.4f;
+      float startX = minX;
+      float startY = minY;
+      // Pick random (x, y); retry a few times to avoid spawning directly on top of another ball
+      for (int attempt = 0; attempt < 8; attempt++) {
+        startX = minX + ((float)random(0, 1001) / 1000.0f) * (maxX - minX);
+        startY = minY + ((float)random(0, 1001) / 1000.0f) * (maxY - minY);
+        bool overlap = false;
+        for (int j = 0; j < i; j++) {
+          float dx = startX - arr[j].ballX;
+          float dy = startY - arr[j].ballY;
+          if ((dx * dx + dy * dy) < 1.2f) { overlap = true; break; }
+        }
+        if (!overlap) break;
       }
-      float dir = ((i & 1) == 0) ? 1.0f : -1.0f;
-      if (i == 0 && random(0, 2) == 0) dir = -dir;
+
+      float dir = (random(0, 2) == 0) ? -1.0f : 1.0f;
       arr[i].reset(config, startX, startY, spdMult, dir);
-      if (count >= 2) {
-        float phase = (float)i / (float)count;
-        float gScale = clampF(sqrtf(fmaxf(2.0f, config.gravity) / 10.5f), 0.50f, 2.50f);
-        arr[i].velocityY = (-9.5f + phase * 11.0f) * spdMult * gScale;
-      }
+
+      // Randomize horizontal speed multiplier (0.80..1.20x) & vertical arc velocity
+      float vxMult = 0.80f + ((float)random(0, 401) / 1000.0f);
+      arr[i].velocityX *= vxMult;
+      float maxScaledVx = config.maxVelX * arr[i].speedScale;
+      arr[i].velocityX = clampF(arr[i].velocityX, -maxScaledVx, maxScaledVx);
+
+      float randVy = -11.0f + ((float)random(0, 1351) / 100.0f); // -11.0..+2.5 rows/s
+      arr[i].velocityY = randVy * arr[i].speedScale * gScale;
     }
   }
 
@@ -2714,11 +2739,12 @@ private:
 
       case GAME_OVER:
         renderer.renderGameOver(screenBuf, lastScore, highScore, lastRoundWon,
-                                nowMs - stateEnterMs, dig3x8);
+                                nowMs - stateEnterMs, dig3x8, targetCatches);
         break;
 
       case GAME_RESTART:
-        renderer.renderRestart(screenBuf, nowMs - stateEnterMs, config.restartAnimMs);
+        renderer.renderRestart(screenBuf, nowMs - stateEnterMs, config.restartAnimMs,
+                               paddle.getDrawX(config), paddle.rowY, paddle.width);
         break;
 
       default:
