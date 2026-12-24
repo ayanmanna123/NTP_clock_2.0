@@ -620,6 +620,75 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
       border-color: #00f2fe;
       transform: translateY(-1px);
     }
+    .ag-dash { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 8px; }
+    .ag-panel {
+      background: rgba(0, 0, 0, 0.30);
+      border: 1px solid rgba(255, 255, 255, 0.07);
+      border-left: 3px solid var(--ac, #00f2fe);
+      border-radius: 12px;
+      padding: 10px 11px;
+    }
+    .ag-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .ag-title {
+      font-size: 0.72rem;
+      font-weight: 800;
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
+      color: var(--ac, #00f2fe);
+    }
+    .ag-sub { font-size: 0.65rem; color: var(--text-sub); font-weight: 500; }
+    .ag-chip {
+      font-family: monospace;
+      font-size: 0.68rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      color: var(--ac, #00f2fe);
+      white-space: nowrap;
+    }
+    .ag-kv {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 5px 10px;
+      font-family: monospace;
+      font-size: 0.72rem;
+    }
+    .ag-item {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 6px;
+      padding-bottom: 3px;
+      border-bottom: 1px dashed rgba(255, 255, 255, 0.05);
+    }
+    .ag-k { color: var(--text-sub); font-size: 0.67rem; white-space: nowrap; }
+    .ag-v { color: #f3f4f6; font-weight: 700; text-align: right; white-space: nowrap; }
+    .ag-bars { display: flex; flex-direction: column; gap: 5px; margin-bottom: 8px; }
+    .ag-bar-row { display: flex; align-items: center; gap: 7px; font-family: monospace; font-size: 0.66rem; }
+    .ag-bar-lbl { width: 58px; color: var(--text-sub); flex: none; }
+    .ag-bar-track {
+      flex: 1;
+      height: 5px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      overflow: hidden;
+    }
+    .ag-bar-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--ac, #00f2fe);
+      transition: width 0.25s ease;
+    }
+    .ag-bar-val { width: 32px; text-align: right; color: #f3f4f6; font-weight: 700; flex: none; }
   </style>
 </head>
 <body>
@@ -793,7 +862,7 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
           </div>
           <div style='background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 4px;'>
             <div style='font-size: 0.65rem; color: var(--text-sub); text-transform: uppercase;'>Balls</div>
-            <div id='game-balls' style='font-size: 0.95rem; font-weight: 800; color: #f472b6;'>1/5</div>
+            <div id='game-balls' style='font-size: 0.95rem; font-weight: 800; color: #f472b6;'>1/3</div>
           </div>
           <div style='background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 4px;'>
             <div style='font-size: 0.65rem; color: var(--text-sub); text-transform: uppercase;'>Score</div>
@@ -847,59 +916,153 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
         </div>
 
         <details open style='margin-top: 8px; font-size: 0.78rem; color: var(--text-sub);'>
-          <summary style='cursor: pointer; color: #00f2fe; font-weight: 600; margin-bottom: 6px;'>AI Live Control Values (All Parameters)</summary>
-          <div style='background: rgba(0,0,0,0.28); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 8px; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; font-family: monospace;'>
-            <div style='grid-column: 1 / -1; color: #00f2fe; font-weight: 700; margin-top: 2px;'>1. Live Per-Step Control</div>
-            <div>Tray Dir: <b id='lv-dir' style='color:#f3f4f6;'>STAY</b></div>
-            <div>Speed Mult: <b id='lv-gear' style='color:#34d399;'>1.00×</b></div>
-            <div>Eff. Tray Spd: <b id='lv-effspd' style='color:#34d399;'>13.0</b></div>
-            <div>Target Ball: <b id='lv-uball' style='color:#f472b6;'>#1</b></div>
-            <div>Rebound Blend: <b id='lv-blend' style='color:#f3f4f6;'>0%</b></div>
-            <div>State: <b id='lv-state' style='color:#00f2fe;'>CLOCK_MODE</b></div>
+          <summary style='cursor: pointer; color: #00f2fe; font-weight: 700; margin-bottom: 6px;'>Tri-Agent &amp; Real-World Physics Monitor</summary>
+          <div class='ag-dash'>
 
-            <div style='grid-column: 1 / -1; color: #00f2fe; font-weight: 700; margin-top: 6px; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 4px;'>2. Autonomous Difficulty &amp; Physics</div>
-            <div>Tray Width: <b id='lv-pw' style='color:#fbbf24;'>3 LEDs</b></div>
-            <div>Base Tray Spd: <b id='lv-pspd' style='color:#34d399;'>13.0</b></div>
-            <div>Game Speed: <b id='lv-gspd' style='color:#34d399;'>1.00×</b></div>
-            <div>Ball Count: <b id='lv-balls' style='color:#f472b6;'>1 / 5</b></div>
-            <div>Gravity: <b id='lv-grav' style='color:#f3f4f6;'>10.5</b></div>
-            <div>Round Goal: <b id='lv-goal' style='color:#f3f4f6;'>0 / 10</b></div>
-            <div>Stage Time: <b id='lv-stime' style='color:#00f2fe;'>00:00 / 30m</b></div>
-            <div>Stage Ep: <b id='lv-sep' style='color:#f3f4f6;'>0 / 60</b></div>
-            <div>Req Win%: <b id='lv-swr' style='color:#34d399;'>35%</b></div>
-            <div>Level: <b id='lv-lvl' style='color:#f3f4f6;'>1</b></div>
-            <div style='grid-column: 1 / -1;'>AI Decision: <b id='lv-dec' style='color:#00f2fe;'>TRAINING</b></div>
+            <div class='ag-panel' style='--ac:#00f2fe;'>
+              <div class='ag-hdr'>
+                <div>
+                  <div class='ag-title'>Agent 1 · Player</div>
+                  <div class='ag-sub'>QLearningAgent · Tray Movement</div>
+                </div>
+                <span class='ag-chip' id='lv-dir'>STAY</span>
+              </div>
+              <div class='ag-bars'>
+                <div class='ag-bar-row'><span class='ag-bar-lbl'>Known</span><div class='ag-bar-track'><div class='ag-bar-fill' id='bar-know'></div></div><span class='ag-bar-val' id='lv-know'>0%</span></div>
+                <div class='ag-bar-row'><span class='ag-bar-lbl'>Coverage</span><div class='ag-bar-track'><div class='ag-bar-fill' id='bar-cov'></div></div><span class='ag-bar-val' id='lv-cov'>0%</span></div>
+                <div class='ag-bar-row'><span class='ag-bar-lbl'>Uniform</span><div class='ag-bar-track'><div class='ag-bar-fill' id='bar-uni'></div></div><span class='ag-bar-val' id='lv-uni'>0%</span></div>
+              </div>
+              <div class='ag-kv'>
+                <div class='ag-item'><span class='ag-k'>Target Ball</span><b class='ag-v' id='lv-uball' style='color:#f472b6;'>#1 of 1</b></div>
+                <div class='ag-item'><span class='ag-k'>Decision</span><b class='ag-v' id='lv-decms'>40 ms</b></div>
+                <div class='ag-item'><span class='ag-k'>Alpha (α)</span><b class='ag-v' id='lv-alpha' style='color:#a78bfa;'>0.160</b></div>
+                <div class='ag-item'><span class='ag-k'>Gamma (γ)</span><b class='ag-v' id='lv-gamma' style='color:#a78bfa;'>0.95</b></div>
+                <div class='ag-item'><span class='ag-k'>Epsilon (ε)</span><b class='ag-v' id='lv-eps' style='color:#a78bfa;'>0.950</b></div>
+                <div class='ag-item'><span class='ag-k'>Episodes</span><b class='ag-v' id='lv-ep'>0</b></div>
+                <div class='ag-item'><span class='ag-k'>Wins (Rate)</span><b class='ag-v' id='lv-wins' style='color:#34d399;'>0 (0%)</b></div>
+                <div class='ag-item'><span class='ag-k'>Catches</span><b class='ag-v' id='lv-catch'>0</b></div>
+                <div class='ag-item'><span class='ag-k'>Avg Reward</span><b class='ag-v' id='lv-avgr'>0.0</b></div>
+                <div class='ag-item'><span class='ag-k'>Last Ep R</span><b class='ag-v' id='lv-lastr'>0.0</b></div>
+                <div class='ag-item'><span class='ag-k'>Win Streak</span><b class='ag-v' id='lv-streak' style='color:#34d399;'>0</b></div>
+                <div class='ag-item'><span class='ag-k'>Stagnation</span><b class='ag-v' id='lv-stag'>0 ep</b></div>
+              </div>
+            </div>
 
-            <div style='grid-column: 1 / -1; color: #00f2fe; font-weight: 700; margin-top: 6px; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 4px;'>3. Learning &amp; Memory</div>
-            <div>Alpha (α): <b id='lv-alpha' style='color:#a78bfa;'>0.120</b></div>
-            <div>Epsilon (ε): <b id='lv-eps' style='color:#a78bfa;'>0.950</b></div>
-            <div>Gamma (γ): <b id='lv-gamma' style='color:#a78bfa;'>0.95</b></div>
-            <div>Brain Known: <b id='lv-know' style='color:#a78bfa;'>0%</b></div>
-            <div>Episodes: <b id='lv-ep' style='color:#f3f4f6;'>0</b></div>
-            <div>Wins (Rate): <b id='lv-wins' style='color:#34d399;'>0 (0%)</b></div>
-            <div>Total Catches: <b id='lv-catch' style='color:#f3f4f6;'>0</b></div>
-            <div>Best Score: <b id='lv-best' style='color:#fbbf24;'>0</b></div>
-            <div>Avg Reward: <b id='lv-avgr' style='color:#f3f4f6;'>0.0</b></div>
-            <div>Last Ep R: <b id='lv-lastr' style='color:#f3f4f6;'>0.0</b></div>
-            <div>Ball Pos: <b id='lv-bpos' style='color:#f3f4f6;'>0.0,0.0</b></div>
-            <div>NVS Save: <b id='lv-save' style='color:#34d399;'>2024 B</b></div>
+            <div class='ag-panel' style='--ac:#a78bfa;'>
+              <div class='ag-hdr'>
+                <div>
+                  <div class='ag-title'>Agent 2 · Arena &amp; Physics</div>
+                  <div class='ag-sub'>MetaQLearningAgent · Every 5 Ep</div>
+                </div>
+                <span class='ag-chip' id='lv-meta-act'>HOLD</span>
+              </div>
+              <div class='ag-bars'>
+                <div class='ag-bar-row'><span class='ag-bar-lbl'>Q-Cover</span><div class='ag-bar-track'><div class='ag-bar-fill' id='bar-mcov'></div></div><span class='ag-bar-val' id='lv-meta-cov'>0%</span></div>
+              </div>
+              <div class='ag-kv'>
+                <div class='ag-item'><span class='ag-k'>Decisions</span><b class='ag-v' id='lv-meta-ep'>0</b></div>
+                <div class='ag-item'><span class='ag-k'>Epsilon (ε)</span><b class='ag-v' id='lv-meta-eps' style='color:#a78bfa;'>0.900</b></div>
+                <div class='ag-item'><span class='ag-k'>Avg Reward</span><b class='ag-v' id='lv-meta-r'>0.0</b></div>
+                <div class='ag-item'><span class='ag-k'>Fitness</span><b class='ag-v' id='lv-fit' style='color:#fbbf24;'>0.0</b></div>
+                <div class='ag-item'><span class='ag-k'>Ball Count</span><b class='ag-v' id='lv-balls' style='color:#f472b6;'>1 / 3</b></div>
+                <div class='ag-item'><span class='ag-k'>Level</span><b class='ag-v' id='lv-lvl'>1</b></div>
+                <div class='ag-item'><span class='ag-k'>Tray Width</span><b class='ag-v' id='lv-pw' style='color:#fbbf24;'>3 (1–3)</b></div>
+                <div class='ag-item'><span class='ag-k'>Tray Tight</span><b class='ag-v' id='lv-tight'>0%</b></div>
+              </div>
+            </div>
+
+            <div class='ag-panel' style='--ac:#34d399;'>
+              <div class='ag-hdr'>
+                <div>
+                  <div class='ag-title'>Agent 3 · Speed Controller</div>
+                  <div class='ag-sub'>SpeedQLearningAgent · 20ms Mult / 3 Ep Macro</div>
+                </div>
+                <span class='ag-chip' id='lv-spd-fact'>MULT HOLD</span>
+              </div>
+              <div class='ag-bars'>
+                <div class='ag-bar-row'><span class='ag-bar-lbl'>20ms Q</span><div class='ag-bar-track'><div class='ag-bar-fill' id='bar-sfcov'></div></div><span class='ag-bar-val' id='lv-spd-fcov'>0%</span></div>
+                <div class='ag-bar-row'><span class='ag-bar-lbl'>Macro Q</span><div class='ag-bar-track'><div class='ag-bar-fill' id='bar-scov'></div></div><span class='ag-bar-val' id='lv-spd-cov'>0%</span></div>
+              </div>
+              <div class='ag-kv'>
+                <div class='ag-item'><span class='ag-k'>20ms Dec</span><b class='ag-v' id='lv-spd-fep'>0</b></div>
+                <div class='ag-item'><span class='ag-k'>20ms ε</span><b class='ag-v' id='lv-spd-feps' style='color:#34d399;'>0.850</b></div>
+                <div class='ag-item'><span class='ag-k'>20ms Avg R</span><b class='ag-v' id='lv-spd-fr'>0.00</b></div>
+                <div class='ag-item'><span class='ag-k'>Cadence</span><b class='ag-v' id='lv-spd-ms'>20 ms</b></div>
+                <div class='ag-item'><span class='ag-k'>Macro Act</span><b class='ag-v' id='lv-spd-act' style='color:#34d399;'>HOLD</b></div>
+                <div class='ag-item'><span class='ag-k'>Macro Dec</span><b class='ag-v' id='lv-spd-ep'>0</b></div>
+                <div class='ag-item'><span class='ag-k'>Macro ε</span><b class='ag-v' id='lv-spd-eps' style='color:#34d399;'>0.900</b></div>
+                <div class='ag-item'><span class='ag-k'>Macro Avg R</span><b class='ag-v' id='lv-spd-r'>0.0</b></div>
+                <div class='ag-item'><span class='ag-k'>Game Speed</span><b class='ag-v' id='lv-gspd' style='color:#34d399;'>1.00×</b></div>
+                <div class='ag-item'><span class='ag-k'>Speed Mult</span><b class='ag-v' id='lv-gear' style='color:#34d399;'>1.00×</b></div>
+                <div class='ag-item'><span class='ag-k'>Base Tray</span><b class='ag-v' id='lv-pspd'>13.0 c/s</b></div>
+                <div class='ag-item'><span class='ag-k'>Eff. Tray</span><b class='ag-v' id='lv-effspd' style='color:#34d399;'>13.0 c/s</b></div>
+                <div class='ag-item'><span class='ag-k'>Max Speed</span><b class='ag-v' id='lv-maxspd' style='color:#fbbf24;'>1.00×</b></div>
+                <div class='ag-item'><span class='ag-k'>Best 3-Ball</span><b class='ag-v' id='lv-b3spd' style='color:#f472b6;'>0.00×</b></div>
+              </div>
+            </div>
+
+            <div class='ag-panel' style='--ac:#fbbf24;'>
+              <div class='ag-hdr'>
+                <div>
+                  <div class='ag-title'>Real-World Physics</div>
+                  <div class='ag-sub'>Rigid-Sphere · Spin &amp; Friction</div>
+                </div>
+                <span class='ag-chip' id='lv-grav'>9.81 m/s²</span>
+              </div>
+              <div class='ag-kv'>
+                <div class='ag-item'><span class='ag-k'>Ball Pos</span><b class='ag-v' id='lv-bpos'>0.0, 0.0</b></div>
+                <div class='ag-item'><span class='ag-k'>Ball Vel</span><b class='ag-v' id='lv-bvel'>0.0, 0.0</b></div>
+                <div class='ag-item'><span class='ag-k'>Ball Spin ω</span><b class='ag-v' id='lv-spin' style='color:#fbbf24;'>0.0 r/s</b></div>
+                <div class='ag-item'><span class='ag-k'>Tray Vel</span><b class='ag-v' id='lv-pvx'>0.0 c/s</b></div>
+                <div class='ag-item'><span class='ag-k'>Init Vx</span><b class='ag-v' id='lv-ivx'>4.2 c/s</b></div>
+                <div class='ag-item'><span class='ag-k'>Init Vy</span><b class='ag-v' id='lv-ivy'>-8.5 r/s</b></div>
+                <div class='ag-item'><span class='ag-k'>Wall Rest. e</span><b class='ag-v' id='lv-wdamp'>0.990</b></div>
+                <div class='ag-item'><span class='ag-k'>Tray Rest. e</span><b class='ag-v' id='lv-prest'>1.00</b></div>
+                <div class='ag-item'><span class='ag-k'>Ball Rest. e</span><b class='ag-v' id='lv-brest'>1.00</b></div>
+                <div class='ag-item'><span class='ag-k'>Tray Fric μ</span><b class='ag-v' id='lv-pfric'>0.35</b></div>
+                <div class='ag-item'><span class='ag-k'>Wall Fric μ</span><b class='ag-v' id='lv-wfric'>0.08</b></div>
+                <div class='ag-item'><span class='ag-k'>Blend (AI)</span><b class='ag-v' id='lv-blend'>0%</b></div>
+              </div>
+            </div>
+
+            <div class='ag-panel' style='--ac:#94a3b8;'>
+              <div class='ag-hdr'>
+                <div>
+                  <div class='ag-title'>Session &amp; Memory</div>
+                  <div class='ag-sub' id='lv-dec'>PURE RL</div>
+                </div>
+                <span class='ag-chip' id='lv-state'>CLOCK_MODE</span>
+              </div>
+              <div class='ag-kv'>
+                <div class='ag-item'><span class='ag-k'>Round Goal</span><b class='ag-v' id='lv-goal'>0 / 10</b></div>
+                <div class='ag-item'><span class='ag-k'>Best Score</span><b class='ag-v' id='lv-best' style='color:#fbbf24;'>0</b></div>
+                <div class='ag-item'><span class='ag-k'>1B Win Rate</span><b class='ag-v' id='lv-wr1' style='color:#34d399;'>0% (0)</b></div>
+                <div class='ag-item'><span class='ag-k'>2B Win Rate</span><b class='ag-v' id='lv-wr2' style='color:#00f2fe;'>0% (0)</b></div>
+                <div class='ag-item'><span class='ag-k'>3B Win Rate</span><b class='ag-v' id='lv-wr3' style='color:#f472b6;'>0% (0)</b></div>
+                <div class='ag-item'><span class='ag-k'>Mode</span><b class='ag-v' id='lv-exam' style='color:#a78bfa;'>TRAIN</b></div>
+                <div class='ag-item'><span class='ag-k'>Stage Time</span><b class='ag-v' id='lv-stime'>00:00</b></div>
+                <div class='ag-item'><span class='ag-k'>Stage Ep</span><b class='ag-v' id='lv-sep'>0</b></div>
+                <div class='ag-item' style='grid-column: 1 / -1;'><span class='ag-k'>NVS Save</span><b class='ag-v' id='lv-save' style='color:#34d399;'>0 B</b></div>
+              </div>
+            </div>
+
           </div>
         </details>
 
-        <details style='margin-top: 6px; font-size: 0.85rem; color: var(--text-sub);'>
+        <details style='margin-top: 8px; font-size: 0.85rem; color: var(--text-sub);'>
           <summary style='cursor: pointer; color: #00f2fe; font-weight: 600;'>Physics Tuning</summary>
           <div style='margin-top: 10px; display: flex; flex-direction: column; gap: 10px;'>
             <div>
-              <div class='range-label'><span>Gravity</span><span id='game-grav-val'>10.5</span></div>
-              <input type='range' id='game-grav-slider' min='6' max='24' step='0.5' value='10.5' oninput='document.getElementById("game-grav-val").innerText=parseFloat(this.value).toFixed(1)'>
+              <div class='range-label'><span>Gravity (m/s²)</span><span id='game-grav-val'>9.81</span></div>
+              <input type='range' id='game-grav-slider' min='4' max='24' step='0.1' value='9.81' oninput='document.getElementById("game-grav-val").innerText=parseFloat(this.value).toFixed(2)'>
             </div>
             <div>
               <div class='range-label'><span>Base Horizontal Speed</span><span id='game-spd-val'>4.2</span></div>
-              <input type='range' id='game-spd-slider' min='2' max='9' step='0.2' value='4.2' oninput='document.getElementById("game-spd-val").innerText=parseFloat(this.value).toFixed(1)'>
+              <input type='range' id='game-spd-slider' min='2' max='10' step='0.2' value='4.2' oninput='document.getElementById("game-spd-val").innerText=parseFloat(this.value).toFixed(1)'>
             </div>
             <div>
               <div class='range-label'><span>Bottom Tray Speed</span><span id='game-tray-val'>13.0</span></div>
-              <input type='range' id='game-tray-slider' min='6' max='28' step='0.5' value='13.0' oninput='document.getElementById("game-tray-val").innerText=parseFloat(this.value).toFixed(1)'>
+              <input type='range' id='game-tray-slider' min='6' max='45' step='0.5' value='13.0' oninput='document.getElementById("game-tray-val").innerText=parseFloat(this.value).toFixed(1)'>
             </div>
             <div style='display: flex; gap: 8px;'>
               <button type='button' class='quick-btn' style='flex: 1;' onclick='gameApplyTuning()'>Apply</button>
@@ -1204,11 +1367,10 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
       if (psEl) psEl.disabled = !manualOn;
       if (hint) {
         if (gameAIMode === 'rl') {
-          const dec = data.aiDecision ? (' · ' + data.aiDecision) : '';
           const tw = data.paddleW ? (' · Tray:' + data.paddleW + 'px') : '';
-          const reqSec = (typeof data.stageReqSec === 'number') ? data.stageReqSec : 0;
-          const stTxt = (reqSec > 0) ? (' · ' + formatStageTime(data.stageSec) + '/' + formatReqTime(reqSec)) : ' · MAX';
-          hint.innerText = 'Pure RL' + tw + stTxt + dec;
+          const a2 = data.metaAct ? (' · A2:' + data.metaAct) : '';
+          const a3 = data.spdAct ? (' · A3:' + data.spdAct) : '';
+          hint.innerText = 'Tri-Agent RL' + tw + a2 + a3;
         }
         else if (gameAIMode === 'smart') hint.innerText = 'Smart predictive AI active';
         else hint.innerText = 'Keys: ◄/► or A/D, Space = Start';
@@ -1249,51 +1411,103 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
       if (bs) bs.innerText = data.best;
       if (sp) sp.innerText = parseFloat(data.speed || 1).toFixed(2) + 'x';
       if (lv) lv.innerText = data.level || 1;
-      if (bl) bl.innerText = (data.balls || 1) + '/5';
+      if (bl) bl.innerText = (data.balls || 1) + '/3';
       if (ep) ep.innerText = (data.ep || 0) + ' / ' + (data.aiWins || 0);
       if (eps) eps.innerText = parseFloat(data.eps || 0).toFixed(2) + ' / ' + (data.knowledge || 0) + '%';
 
-      const reqSec = (typeof data.stageReqSec === 'number') ? data.stageReqSec : 0;
-      const stageTimeStr = (reqSec > 0) ? (formatStageTime(data.stageSec) + ' / ' + formatReqTime(reqSec)) : 'MAX STAGE';
-      const stageEpStr = (reqSec > 0) ? ((data.stageEp || 0) + ' / ' + (data.stageReqEp || 60)) : String(data.stageEp || 0);
-      const stageWrStr = (reqSec > 0) ? ((typeof data.stageReqWr === 'number' ? data.stageReqWr : 35) + '%') : 'MAX';
-      const blendVal = (typeof data.reboundBlend === 'number') ? data.reboundBlend : 0;
-
       const setTxt = (id, val) => { const e = document.getElementById(id); if (e) e.innerText = val; };
+      const setBar = (id, pct) => {
+        const e = document.getElementById(id);
+        if (e) e.style.width = Math.max(0, Math.min(100, pct || 0)) + '%';
+      };
+
+      // Agent 1 (Player)
       setTxt('lv-dir', data.trayAction || 'STAY');
-      setTxt('lv-gear', parseFloat(data.trayGear || 1).toFixed(2) + '×');
-      setTxt('lv-effspd', parseFloat(data.trayEffSpd || 0).toFixed(1) + ' c/s');
-      setTxt('lv-uball', '#' + (data.urgentBall || 1) + ' of ' + (data.balls || 1));
-      setTxt('lv-blend', blendVal + '%');
-      setTxt('lv-state', data.state || 'CLOCK_MODE');
-      setTxt('lv-pw', (data.paddleW || 3) + ' LEDs (min ' + (data.minTrayW || 1) + ')');
-      setTxt('lv-pspd', parseFloat(data.paddleSpeed || 13).toFixed(1) + ' c/s');
-      setTxt('lv-gspd', parseFloat(data.speed || 1).toFixed(2) + '×');
-      setTxt('lv-balls', (data.balls || 1) + ' / 5');
-      setTxt('lv-grav', parseFloat(data.gravity || 10.5).toFixed(1));
-      setTxt('lv-goal', (data.score || 0) + ' / ' + (data.target || 10));
-      setTxt('lv-stime', stageTimeStr);
-      setTxt('lv-sep', stageEpStr);
-      setTxt('lv-swr', stageWrStr);
-      setTxt('lv-dec', data.aiDecision || 'TRAINING');
-      setTxt('lv-lvl', data.level || 1);
-      setTxt('lv-alpha', parseFloat(data.alpha || 0.12).toFixed(3));
-      setTxt('lv-eps', parseFloat(data.eps || 0.95).toFixed(3));
-      setTxt('lv-gamma', parseFloat(data.gamma || 0.95).toFixed(2));
       setTxt('lv-know', (data.knowledge || 0) + '%');
+      setTxt('lv-cov', (data.coverage || 0) + '%');
+      setTxt('lv-uni', (data.uniformity || 0) + '%');
+      setBar('bar-know', data.knowledge);
+      setBar('bar-cov', data.coverage);
+      setBar('bar-uni', data.uniformity);
+      setTxt('lv-uball', '#' + (data.urgentBall || 1) + ' of ' + (data.balls || 1));
+      setTxt('lv-decms', (data.decisionMs || 40) + ' ms');
+      setTxt('lv-alpha', parseFloat(data.alpha || 0.16).toFixed(3));
+      setTxt('lv-gamma', parseFloat(data.gamma || 0.95).toFixed(2));
+      setTxt('lv-eps', parseFloat(data.eps || 0.95).toFixed(3));
       setTxt('lv-ep', data.ep || 0);
       setTxt('lv-wins', (data.aiWins || 0) + ' (' + (data.winRate || 0) + '%)');
       setTxt('lv-catch', data.totalCatches || 0);
-      setTxt('lv-best', data.best || 0);
       setTxt('lv-avgr', parseFloat(data.avgR || 0).toFixed(1));
       setTxt('lv-lastr', parseFloat(data.lastEpR || 0).toFixed(1));
-      setTxt('lv-bpos', parseFloat(data.ballX || 0).toFixed(1) + ',' + parseFloat(data.ballY || 0).toFixed(1));
-      setTxt('lv-save', (data.saveBytes || 2024) + ' B' + (data.saved ? ' (restored)' : ''));
+      setTxt('lv-streak', data.winStreak || 0);
+      setTxt('lv-stag', (data.stagnation || 0) + ' ep');
+
+      // Agent 2 (Arena & Physics)
+      setTxt('lv-meta-act', data.metaAct || 'HOLD');
+      setTxt('lv-meta-cov', (data.metaCov || 0) + '%');
+      setBar('bar-mcov', data.metaCov);
+      setTxt('lv-meta-ep', data.metaEp || 0);
+      setTxt('lv-meta-eps', parseFloat(data.metaEps || 0.90).toFixed(3));
+      setTxt('lv-meta-r', parseFloat(data.metaAvgR || 0).toFixed(1));
+      setTxt('lv-fit', parseFloat(data.fitness || 0).toFixed(1));
+      setTxt('lv-balls', (data.balls || 1) + ' / 3');
+      setTxt('lv-lvl', data.level || 1);
+      setTxt('lv-pw', (data.paddleW || 3) + ' (' + (data.minTrayW || 1) + '–' + (data.maxTrayW || 3) + ')');
+      setTxt('lv-tight', (data.trayTight || 0) + '%');
+
+      // Agent 3 (Speed Controller — 20ms fast mult + 3-ep macro)
+      setTxt('lv-spd-fact', data.spdFastAct || 'MULT HOLD');
+      setTxt('lv-spd-fcov', (data.spdFastCov || 0) + '%');
+      setBar('bar-sfcov', data.spdFastCov);
+      setTxt('lv-spd-fep', data.spdFastEp || 0);
+      setTxt('lv-spd-feps', parseFloat(data.spdFastEps || 0.85).toFixed(3));
+      setTxt('lv-spd-fr', parseFloat(data.spdFastAvgR || 0).toFixed(2));
+      setTxt('lv-spd-ms', (data.spdMs || 20) + ' ms');
+      setTxt('lv-spd-act', data.spdAct || 'HOLD');
+      setTxt('lv-spd-cov', (data.spdCov || 0) + '%');
+      setBar('bar-scov', data.spdCov);
+      setTxt('lv-spd-ep', data.spdEp || 0);
+      setTxt('lv-spd-eps', parseFloat(data.spdEps || 0.90).toFixed(3));
+      setTxt('lv-spd-r', parseFloat(data.spdAvgR || 0).toFixed(1));
+      setTxt('lv-gspd', parseFloat(data.speed || 1).toFixed(2) + '×');
+      setTxt('lv-gear', parseFloat(data.trayGear || 1).toFixed(2) + '×');
+      setTxt('lv-pspd', parseFloat(data.paddleSpeed || 13).toFixed(1) + ' c/s');
+      setTxt('lv-effspd', parseFloat(data.trayEffSpd || 0).toFixed(1) + ' c/s');
+      setTxt('lv-maxspd', parseFloat(data.maxSpeed || 1).toFixed(2) + '×');
+      setTxt('lv-b3spd', parseFloat(data.best3Spd || 0).toFixed(2) + '×');
+
+      // Real-World Physics
+      setTxt('lv-grav', parseFloat(data.gravity || 9.81).toFixed(2) + ' m/s²');
+      setTxt('lv-bpos', parseFloat(data.ballX || 0).toFixed(1) + ', ' + parseFloat(data.ballY || 0).toFixed(1));
+      setTxt('lv-bvel', parseFloat(data.ballVx || 0).toFixed(1) + ', ' + parseFloat(data.ballVy || 0).toFixed(1));
+      setTxt('lv-spin', parseFloat(data.ballOmega || 0).toFixed(1) + ' r/s');
+      setTxt('lv-pvx', parseFloat(data.paddleVx || 0).toFixed(1) + ' c/s');
+      setTxt('lv-ivx', parseFloat(data.baseSpeed || 4.2).toFixed(1) + ' c/s');
+      setTxt('lv-ivy', parseFloat(data.initVy || -8.5).toFixed(1) + ' r/s');
+      setTxt('lv-wdamp', parseFloat(data.wallDamp !== undefined ? data.wallDamp : 0.99).toFixed(3));
+      setTxt('lv-prest', parseFloat(data.paddleRest !== undefined ? data.paddleRest : 1).toFixed(2));
+      setTxt('lv-brest', parseFloat(data.ballRest !== undefined ? data.ballRest : 1).toFixed(2));
+      setTxt('lv-pfric', parseFloat(data.paddleFric !== undefined ? data.paddleFric : 0.35).toFixed(2));
+      setTxt('lv-wfric', parseFloat(data.wallFric !== undefined ? data.wallFric : 0.08).toFixed(2));
+      setTxt('lv-blend', ((typeof data.reboundBlend === 'number') ? data.reboundBlend : 0) + '%');
+
+      // Session & Memory
+      setTxt('lv-state', data.state || 'CLOCK_MODE');
+      setTxt('lv-dec', data.aiDecision || 'PURE RL');
+      setTxt('lv-goal', (data.score || 0) + ' / ' + (data.target || 10));
+      setTxt('lv-best', data.best || 0);
+      setTxt('lv-wr1', (data.wr1B || 0) + '% (' + (data.ep1B || 0) + ')');
+      setTxt('lv-wr2', (data.wr2B || 0) + '% (' + (data.ep2B || 0) + ')');
+      setTxt('lv-wr3', (data.wr3B || 0) + '% (' + (data.ep3B || 0) + ')');
+      setTxt('lv-exam', data.examMode ? 'EXAM (Greedy)' : 'TRAIN (Explore)');
+      setTxt('lv-stime', formatStageTime(data.stageSec || 0));
+      setTxt('lv-sep', String(data.stageEp || 0));
+      setTxt('lv-save', (data.saveBytes || 0) + ' B' + (data.saved ? ' (restored)' : ''));
 
       if (typeof data.gravity === 'number') {
         const gs = document.getElementById('game-grav-slider');
         const gv = document.getElementById('game-grav-val');
-        if (gs && document.activeElement !== gs) { gs.value = data.gravity; gv.innerText = data.gravity.toFixed(1); }
+        if (gs && document.activeElement !== gs) { gs.value = data.gravity; gv.innerText = data.gravity.toFixed(2); }
       }
       if (typeof data.baseSpeed === 'number') {
         const ss = document.getElementById('game-spd-slider');

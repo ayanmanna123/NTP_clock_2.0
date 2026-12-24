@@ -16,13 +16,13 @@
 // Features:
 //   1. GameState, GameConfig & AI Mode (RL AI / Smart AI / Manual)
 //   2. BallPhysics (sub-stepped delta-time + predictive landing solver)
-//   3. Multi-Ball support (1 -> 2 -> 3 -> 4 -> 5 balls, NO time limits!)
+//   3. Multi-Ball support (1 -> 2 -> 3 balls, NO time limits!)
 //   4. PaddleController (balanced horizontal-only paddle)
 //   5. GameInput (hardware-decoupled web + optional physical GPIO buttons)
 //   6. QLearningAgent (on-device tabular Q-Learning Reinforcement Learning)
 //   7. GameRenderer (isolated Panels 0..1 renderer via refreshPanelRange)
 //   8. GameEngine (state machine + FULL Autonomous Meta-AI Controller)
-//      Motive: Achieve 5-ball balancing at MAXIMUM sustainable speed
+//      Motive: Achieve 3-ball balancing at MAXIMUM sustainable speed
 //      Limits preserved: Ball count (1..5) & Tray size balance per ball count
 // =======================================================================
 
@@ -32,7 +32,7 @@
 #define GAME_HEIGHT         8                      // 8 rows     (y = 0..7)
 #define GAME_CLOCK_START    2                      // Panel 2 (col 16..63, 48 cols)
 #define GAME_CLOCK_END      7                      // Panel 7
-#define GAME_MAX_BALLS      5                      // Strict 1..5 ball curriculum
+#define GAME_MAX_BALLS      3                      // Strict 1..3 ball curriculum
 #define RL_WINDOW_SIZE      20                     // Rolling mastery window (honest win rate)
 
 // Optional physical push-buttons (disabled by default; zero pin changes)
@@ -60,21 +60,46 @@
 #define RL_NUM_ACTIONS  3   // 0 = LEFT, 1 = STAY, 2 = RIGHT
 #define RL_TOTAL_Q      (RL_NUM_STATES * RL_NUM_ACTIONS) // 486 floats (~1.9 KB)
 
-// Meta-RL Agent 2 state/action space (controls ALL game/physics/brain params!)
-//   State = ballCount(5) x perfTier(3) x speedTier(2) = 30 states
-//   Actions = 14 full-control actions (0..13)
-#define META_BALL_BINS    5
+// Meta-RL Agent 2 state/action space (controls balls, tray width, gravity, arc & RL tuning)
+//   State = ballCount(3) x perfTier(3) x speedTier(2) = 18 states
+//   Actions = 10 non-overlapping control actions (0..9)
+#define META_BALL_BINS    3
 #define META_PERF_BINS    3
 #define META_SPD_BINS     2
-#define META_NUM_STATES   (META_BALL_BINS * META_PERF_BINS * META_SPD_BINS) // 30
-#define META_NUM_ACTIONS  14
-#define META_TOTAL_Q      (META_NUM_STATES * META_NUM_ACTIONS) // 420 floats (~1.6 KB)
+#define META_NUM_STATES   (META_BALL_BINS * META_PERF_BINS * META_SPD_BINS) // 18
+#define META_NUM_ACTIONS  10
+#define META_TOTAL_Q      (META_NUM_STATES * META_NUM_ACTIONS) // 180 floats (~0.7 KB)
 #define META_WINDOW_EPS   5  // Meta-RL observes performance over 5 episodes per decision
+
+// Speed-RL Agent 3 state/action space (dual-rate: 20ms speed mult + 3-ep macro)
+//   Fast 20ms loop (speed mult / currentTrayGear):
+//     State = absDx(4) x urgency(3) x speedMult(4) x levelSpeed(3) = 144 states
+//     Actions = 5 precise mult actions (0..4): HOLD, -0.20, -0.05, +0.05, +0.20
+#define SPEED_FAST_DX_BINS      4
+#define SPEED_FAST_URG_BINS     3
+#define SPEED_FAST_GEAR_BINS    4
+#define SPEED_FAST_LVL_BINS     3
+#define SPEED_FAST_NUM_STATES   (SPEED_FAST_DX_BINS * SPEED_FAST_URG_BINS * SPEED_FAST_GEAR_BINS * SPEED_FAST_LVL_BINS) // 144
+#define SPEED_FAST_NUM_ACTIONS  5
+#define SPEED_FAST_TOTAL_Q      (SPEED_FAST_NUM_STATES * SPEED_FAST_NUM_ACTIONS) // 720 floats (~2.8 KB)
+#define SPEED_DECISION_INTERVAL_MS 20UL  // Real-time 20ms speed mult adjustment cadence
+
+//   Macro 3-ep loop (game speed & base tray move speed):
+//     State = levelSpeed(3) x speedMult(2) x perfTier(3) x traySpd(2) = 36 states
+//     Actions = 5 macro actions (0..4): HOLD, GAME SPD+, GAME SPD-, TRAY SPD+, TRAY SPD-
+#define SPEED_LVL_BINS     3
+#define SPEED_GEAR_BINS    2
+#define SPEED_PERF_BINS    3
+#define SPEED_TRAY_BINS    2
+#define SPEED_NUM_STATES   (SPEED_LVL_BINS * SPEED_GEAR_BINS * SPEED_PERF_BINS * SPEED_TRAY_BINS) // 36
+#define SPEED_NUM_ACTIONS  5
+#define SPEED_TOTAL_Q      (SPEED_NUM_STATES * SPEED_NUM_ACTIONS) // 180 floats (~0.7 KB)
+#define SPEED_WINDOW_EPS   3  // Macro loop observes performance over 3 episodes per decision
 
 #define RL_SAVE_NAMESPACE   "rlgame"
 #define RL_SAVE_KEY         "state"
 #define RL_SAVE_MAGIC       0x524C4731UL // "RLG1"
-#define RL_SAVE_VERSION     6
+#define RL_SAVE_VERSION     9
 #define RL_SAVE_INTERVAL_MS 20000UL      // Min flash write interval during live play
 
 // Checksummed snapshot persisted in ESP32 NVS flash across power cuts
@@ -116,7 +141,7 @@ struct RLSaveData {
   uint32_t stagePlaySec;
   uint32_t stageEpisodes;
   float    maxAchievedSpeed;
-  float    best5BallSpeed;
+  float    best3BallSpeed;
   float    bestFitness;
 
   int32_t  episodes;
@@ -128,11 +153,22 @@ struct RLSaveData {
 
   float    qTable[RL_TOTAL_Q];
   uint8_t  visitCount[RL_TOTAL_Q];     // Saturating 0..255 visit count (Agent 1)
-  float    metaQTable[META_TOTAL_Q];   // Meta-RL Q-table (Agent 2: full env control)
+  float    metaQTable[META_TOTAL_Q];   // Meta-RL Q-table (Agent 2: balls/trayW/grav/arc/RL)
   uint8_t  metaVisits[META_TOTAL_Q];   // Saturating 0..255 visit count (Agent 2)
   int32_t  metaDecisions;
   float    metaEpsilon;
   float    metaAvgReward;
+  float    trayGear;                         // Agent 3 learned speed mult (currentTrayGear)
+  float    speedQTable[SPEED_TOTAL_Q];       // Agent 3 macro Q-table (game spd & tray spd)
+  uint8_t  speedVisits[SPEED_TOTAL_Q];       // Agent 3 macro visit counts
+  int32_t  speedDecisions;
+  float    speedEpsilon;
+  float    speedAvgReward;
+  float    speedFastQTable[SPEED_FAST_TOTAL_Q]; // Agent 3 fast 20ms Q-table (speed mult)
+  uint8_t  speedFastVisits[SPEED_FAST_TOTAL_Q]; // Agent 3 fast 20ms visit counts
+  int32_t  speedFastDecisions;
+  float    speedFastEpsilon;
+  float    speedFastAvgReward;
   uint32_t checksum;
 };
 
@@ -189,18 +225,22 @@ struct GameConfig {
   int   paddleY          = 7;           // Bottom row of game arena
   float ballRadius       = 0.5f;        // Single LED visual representation
 
-  float gravity          = 10.5f;       // Base downward accel (rows / s^2)
-  float initVelX         = 4.2f;        // Initial horizontal velocity (cols / s)
-  float initVelY         = -10.8f;      // Initial upward launch velocity (rows / s)
-  float minBounceVelY    = 10.4f;       // Smooth lively arc on 8-row matrix
-  float maxBounceVelY    = 12.2f;       // Avoid violent ceiling slamming
-  float maxVelX          = 8.5f;        // Controllable horizontal speed cap (cols / s)
-  float wallDamping      = 0.99f;       // Slight energy loss on wall bounces
-  float randomVariation  = 0.40f;       // Small random vx jitter on paddle hit
+  float gravity           = 9.81f;       // Real Earth gravity (rows / s^2)
+  float initVelX          = 4.2f;        // Initial horizontal velocity (cols / s)
+  float initVelY          = -8.5f;       // Initial upward launch velocity (rows / s)
+  float minBounceVelY     = 8.5f;        // Retained for save/UI compatibility
+  float maxBounceVelY     = 11.0f;       // Retained for save/UI compatibility
+  float maxVelX           = 12.0f;       // Retained for UI/config compatibility
+  float wallDamping       = 0.99f;       // Wall/ceiling coefficient of restitution (0..1)
+  float paddleRestitution = 1.00f;       // Paddle normal coefficient of restitution (0..1)
+  float ballRestitution   = 1.00f;       // Ball-to-ball normal coefficient of restitution (0..1)
+  float paddleFriction    = 0.35f;       // Coulomb friction between moving tray & ball
+  float wallFriction      = 0.08f;       // Wall/ceiling/ball tangential friction coupling spin
+  float randomVariation   = 0.0f;        // Unused in real-world physics (kept for save compat)
 
-  float speedScalePerHit = 0.015f;      // Gentle in-round ramp (main ramp = AI decisions!)
-  float maxSpeedScale    = 20.0f;       // Float-safety bound only (no gameplay limit)
-  float minSpeedScale    = 0.25f;       // Float-safety floor only (no gameplay limit)
+  float speedScalePerHit  = 0.0f;        // Unused in real-world physics (time scaled uniformly)
+  float maxSpeedScale     = 2.50f;       // Playable, reactable LED matrix speed cap
+  float minSpeedScale     = 0.50f;       // Playable speed floor
   float paddleMoveSpeed  = 13.0f;       // Initial tray speed (AI adjusts freely!)
   bool  autoPlayDefault  = true;        // ESP32 AI plays automatically by default
   GameAIMode defaultAIMode = AI_RL;     // Start in live RL training mode!
@@ -211,17 +251,24 @@ struct GameConfig {
 };
 
 // =======================================================================
-// 2. BallPhysics: Sub-stepped Floating-Point 2D Physics + Landing Solver
+// 2. BallPhysics: 100% Real-World 2D Rigid-Sphere Physics
+//    - Uniform gravity across all balls (no per-ball gravity warping)
+//    - Uniform time scaling (simDt = dt * levelSpeed)
+//    - Exact constant-acceleration kinematics (no Euler energy drift)
+//    - Solid-sphere spin (omega, I = 2/5 m R^2) + Coulomb friction on
+//      walls, ceiling, moving paddle (flat + rounded endcaps) & ball pairs
+//    - Zero fake minVx/minVy boosts, zero bounce jitter, zero arcade caps
 // =======================================================================
 class BallPhysics {
 public:
-  bool  active    = false;
-  float ballX     = 7.5f;
-  float ballY     = 5.0f;
-  float velocityX = 0.0f;
-  float velocityY = 0.0f;
-  float gravity   = 10.5f;
-  float speedScale = 1.0f;
+  bool  active     = false;
+  float ballX      = 7.5f;
+  float ballY      = 5.0f;
+  float velocityX  = 0.0f;
+  float velocityY  = 0.0f;
+  float omega      = 0.0f;  // Angular velocity (rad/s, clockwise-positive in +y-down coords)
+  float gravity    = 9.81f;
+  float speedScale = 1.0f;  // Mirrors world time scale for telemetry compatibility
 
   BallPhysics() {}
 
@@ -231,17 +278,18 @@ public:
     speedScale = (speedMult < cfg.minSpeedScale) ? cfg.minSpeedScale
                : ((speedMult > cfg.maxSpeedScale) ? cfg.maxSpeedScale : speedMult);
     paddleCooldown = 0.0f;
-    verticalBounceCount = 0;
+    omega = 0.0f;
 
-    ballX = constrainFloat(startX, 1.0f, (float)(cfg.arenaWidth - 2));
-    ballY = constrainFloat(startY, 0.5f, (float)cfg.paddleY - 1.2f);
+    float minX = 0.0f;
+    float maxX = (float)(cfg.arenaWidth - 1);
+    float maxSpawnY = (float)cfg.paddleY - 0.5f - cfg.ballRadius - 0.7f;
+    ballX = constrainFloat(startX, minX + cfg.ballRadius, maxX - cfg.ballRadius);
+    ballY = constrainFloat(startY, 0.5f, maxSpawnY);
 
     float dir = (dirSign != 0.0f) ? (dirSign > 0.0f ? 1.0f : -1.0f)
                                   : ((random(0, 2) == 0) ? -1.0f : 1.0f);
-    float jitter = ((float)random(-100, 101) / 100.0f) * cfg.randomVariation;
-    float gScale = gravityVelScale(gravity);
-    velocityX = (dir * cfg.initVelX + jitter) * speedScale;
-    velocityY = cfg.initVelY * speedScale * gScale;
+    velocityX = dir * cfg.initVelX;
+    velocityY = cfg.initVelY;
   }
 
   void hoverAbovePaddle(const GameConfig &cfg, float paddleCenterX, unsigned long nowMs) {
@@ -251,12 +299,59 @@ public:
     ballY = (float)cfg.paddleY - 2.3f + bob;
     velocityX = 0.0f;
     velocityY = 0.0f;
+    omega = 0.0f;
   }
 
   void setGravity(float g) {
     if (isfinite(g) && g >= 2.0f && g <= 60.0f) gravity = g;
   }
 
+  // Step the entire multi-ball physical world in synchronized sub-steps
+  static void stepWorld(BallPhysics *arr,
+                        int count,
+                        float totalSimDt,
+                        const GameConfig &cfg,
+                        float paddleX,
+                        float paddleVelX,
+                        float levelSpeedMult,
+                        int &hitCount,
+                        bool &anyMiss) {
+    hitCount = 0;
+    anyMiss = false;
+    if (!arr || count <= 0 || totalSimDt <= 0.0f) return;
+    if (totalSimDt > 0.25f) totalSimDt = 0.25f;
+
+    float maxSpeedEst = fabsf(paddleVelX);
+    for (int i = 0; i < count; i++) {
+      if (!arr[i].active) continue;
+      arr[i].gravity = cfg.gravity;
+      arr[i].speedScale = levelSpeedMult;
+      if (!isfinite(arr[i].omega)) arr[i].omega = 0.0f;
+      float s = fmaxf(fabsf(arr[i].velocityX), fabsf(arr[i].velocityY) + cfg.gravity * totalSimDt);
+      if (s > maxSpeedEst) maxSpeedEst = s;
+    }
+
+    int steps = (int)ceilf((maxSpeedEst * totalSimDt) / 0.12f);
+    if (steps < 1) steps = 1;
+    if (steps > 128) steps = 128;
+    const float stepDt = totalSimDt / (float)steps;
+
+    for (int s = 0; s < steps; s++) {
+      for (int i = 0; i < count; i++) {
+        if (!arr[i].active) continue;
+        bool hp = false, hw = false, miss = false;
+        arr[i].updateSubstep(stepDt, cfg, paddleX, paddleVelX, hp, hw, miss);
+        if (hp) hitCount++;
+        if (miss) anyMiss = true;
+      }
+      if (count >= 2) {
+        resolveBallCollisions(arr, count, cfg);
+      }
+      if (anyMiss) return;
+    }
+  }
+
+  // Single-ball wrapper using real-world uniform time step (simDt = deltaTime * levelSpeedMult)
   void update(float deltaTime,
               const GameConfig &cfg,
               float paddleX,
@@ -264,97 +359,33 @@ public:
               int score,
               bool &hitPaddle,
               bool &hitWall,
-              bool &missedBottom) {
+              bool &missedBottom,
+              float paddleVelX = 0.0f) {
+    (void)score;
     hitPaddle = false;
     hitWall = false;
     missedBottom = false;
 
     if (!active || deltaTime <= 0.0f) return;
-    if (deltaTime > 0.05f) deltaTime = 0.05f;
+    float totalSimDt = deltaTime * fmaxf(levelSpeedMult, cfg.minSpeedScale);
+    if (totalSimDt > 0.25f) totalSimDt = 0.25f;
 
-    // Keep each airborne ball on a consistent constant-gravity parabola;
-    // update its speedScale on paddle bounce (no mid-air arc shrinkage!)
-    if (!isfinite(speedScale) || speedScale < 0.25f) {
-      speedScale = (levelSpeedMult < 0.25f) ? 0.25f : levelSpeedMult;
-    }
-    const float effectiveGravity = gravity * speedScale * speedScale;
+    gravity = cfg.gravity;
+    speedScale = levelSpeedMult;
+    if (!isfinite(omega)) omega = 0.0f;
 
-    if (paddleCooldown > 0.0f) {
-      paddleCooldown -= deltaTime;
-      if (paddleCooldown < 0.0f) paddleCooldown = 0.0f;
-    }
-
-    float speedEst = fmaxf(fabsf(velocityX), fabsf(velocityY) + effectiveGravity * deltaTime);
-    int steps = (int)ceilf((speedEst * deltaTime) / 0.22f);
+    float speedEst = fmaxf(fabsf(paddleVelX), fmaxf(fabsf(velocityX), fabsf(velocityY) + gravity * totalSimDt));
+    int steps = (int)ceilf((speedEst * totalSimDt) / 0.12f);
     if (steps < 1) steps = 1;
-    if (steps > 64) steps = 64;
-    const float stepDt = deltaTime / (float)steps;
-
-    const float minX = 0.0f;
-    const float maxX = (float)(cfg.arenaWidth - 1);
-    const float minY = 0.0f;
-    const float paddlePlaneY = (float)cfg.paddleY - 0.5f;
+    if (steps > 128) steps = 128;
+    const float stepDt = totalSimDt / (float)steps;
 
     for (int i = 0; i < steps; i++) {
-      const float prevX = ballX;
-      const float prevY = ballY;
-
-      velocityY += effectiveGravity * stepDt;
-      ballX += velocityX * stepDt;
-      ballY += velocityY * stepDt;
-
-      if (ballX < minX) {
-        ballX = constrainFloat(-ballX, minX, maxX);
-        velocityX = fabsf(velocityX) * cfg.wallDamping;
-        float minVx = 1.2f * speedScale;
-        if (velocityX < minVx) velocityX = minVx;
-        hitWall = true;
-      } else if (ballX > maxX) {
-        ballX = constrainFloat(2.0f * maxX - ballX, minX, maxX);
-        velocityX = -fabsf(velocityX) * cfg.wallDamping;
-        float minVx = 1.2f * speedScale;
-        if (velocityX > -minVx) velocityX = -minVx;
-        hitWall = true;
-      }
-
-      if (ballY < minY) {
-        ballY = constrainFloat(-ballY, minY, (float)cfg.paddleY);
-        velocityY = fabsf(velocityY) * cfg.wallDamping;
-        float minVy = 1.5f * speedScale;
-        if (velocityY < minVy) velocityY = minVy;
-        hitWall = true;
-      }
-
-      if (paddleCooldown <= 0.0f && velocityY > 0.0f &&
-          prevY <= paddlePlaneY && ballY >= paddlePlaneY) {
-        float denom = ballY - prevY;
-        float t = (denom > 0.0001f) ? ((paddlePlaneY - prevY) / denom) : 1.0f;
-        t = constrainFloat(t, 0.0f, 1.0f);
-        float hitX = prevX + (ballX - prevX) * t;
-
-        float catchLeft  = paddleX - (cfg.ballRadius + 0.15f);
-        float catchRight = paddleX + (float)(cfg.paddleWidth - 1) + (cfg.ballRadius + 0.15f);
-
-        if (hitX >= catchLeft && hitX <= catchRight) {
-          float nextScale = levelSpeedMult + (float)(score + 1) * cfg.speedScalePerHit;
-          if (nextScale < 0.25f) nextScale = 0.25f;
-          if (nextScale > cfg.maxSpeedScale) nextScale = cfg.maxSpeedScale;
-          speedScale = nextScale;
-
-          ballX = constrainFloat(hitX, minX, maxX);
-          ballY = paddlePlaneY - 0.02f;
-          applyPaddleBounce(cfg, paddleX, hitX);
-          paddleCooldown = constrainFloat(0.08f / fmaxf(1.0f, speedScale), 0.006f, 0.08f);
-          hitPaddle = true;
-          break;
-        }
-      }
-
-      if (ballY > (float)cfg.paddleY + 0.45f) {
-        ballY = (float)cfg.paddleY;
-        missedBottom = true;
-        return;
-      }
+      bool hp = false, hw = false, miss = false;
+      updateSubstep(stepDt, cfg, paddleX, paddleVelX, hp, hw, miss);
+      if (hp) hitPaddle = true;
+      if (hw) hitWall = true;
+      if (miss) { missedBottom = true; return; }
     }
   }
 
@@ -372,99 +403,71 @@ public:
     return y;
   }
 
-  // Ceiling-reflection-aware time (seconds) until ball crosses paddle plane
+  // Exact ceiling-reflection-aware wall-clock time (s) until ball reaches paddle contact plane
   float estimateTimeToPaddle(const GameConfig &cfg, float levelSpeedMult, int score) const {
     if (!active) return 999.0f;
     (void)score;
-    float localScale = (isfinite(speedScale) && speedScale >= 0.25f) ? speedScale : levelSpeedMult;
-    if (localScale > cfg.maxSpeedScale) localScale = cfg.maxSpeedScale;
-    float effG = gravity * localScale * localScale;
-    if (effG < 0.0001f) effG = 0.0001f;
-    float planeY = (float)cfg.paddleY - 0.5f;
-    float dist = planeY - ballY;
-    if (dist <= 0.0f) return 0.0f;
+    float g = (isfinite(cfg.gravity) && cfg.gravity > 0.0001f) ? cfg.gravity : 9.81f;
+    float timeScale = fmaxf(levelSpeedMult, 0.01f);
+    float contactY = (float)cfg.paddleY - 0.5f - cfg.ballRadius;
+    float dist = contactY - ballY;
+    if (dist <= 0.0f && velocityY >= 0.0f) return 0.0f;
 
-    // If rising fast enough to bounce off ceiling (y = 0), compute exact reflected time
+    float simT = 0.0f;
     if (velocityY < 0.0f) {
-      float tTop = (-velocityY) / effG;
-      float apexY = ballY + velocityY * tTop + 0.5f * effG * tTop * tTop;
+      float tTop = (-velocityY) / g;
+      float apexY = ballY + velocityY * tTop + 0.5f * g * tTop * tTop;
       if (apexY < 0.0f) {
-        float discTop = velocityY * velocityY - 2.0f * effG * ballY;
+        float discTop = velocityY * velocityY - 2.0f * g * ballY;
         if (discTop >= 0.0f) {
-          float tHit = (-velocityY - sqrtf(discTop)) / effG;
-          float vyAfter = fabsf(velocityY + effG * tHit) * cfg.wallDamping;
-          float minVy = 1.5f * localScale;
-          if (vyAfter < minVy) vyAfter = minVy;
-          float discDown = vyAfter * vyAfter + 2.0f * effG * planeY;
-          float tDown = (-vyAfter + sqrtf(discDown)) / effG;
-          return tHit + tDown;
+          float tHit = (-velocityY - sqrtf(discTop)) / g;
+          float vyAfter = fabsf(velocityY + g * tHit) * cfg.wallDamping;
+          float discDown = vyAfter * vyAfter + 2.0f * g * contactY;
+          float tDown = (-vyAfter + sqrtf(discDown)) / g;
+          simT = tHit + tDown;
+          return simT / timeScale;
         }
       }
     }
 
-    float disc = velocityY * velocityY + 2.0f * effG * dist;
+    float disc = velocityY * velocityY + 2.0f * g * dist;
     if (disc < 0.0f) return 99.0f;
-    float t = (-velocityY + sqrtf(disc)) / effG;
-    return (t > 0.0f) ? t : 0.0f;
+    simT = (-velocityY + sqrtf(disc)) / g;
+    return (simT > 0.0f) ? (simT / timeScale) : 0.0f;
   }
 
-  // Predict exact X coordinate where ball crosses paddle plane (for Smart AI)
+  // Predict exact X coordinate where ball reaches paddle contact plane (exact same physics)
   float predictLandingX(const GameConfig &cfg, float levelSpeedMult, int score) const {
     (void)score;
-    float localScale = (isfinite(speedScale) && speedScale >= 0.25f) ? speedScale : levelSpeedMult;
-    if (localScale > cfg.maxSpeedScale) localScale = cfg.maxSpeedScale;
-    const float effG = gravity * localScale * localScale;
-
-    float simX = ballX;
-    float simY = ballY;
-    float simVx = velocityX;
-    float simVy = velocityY;
-
+    (void)levelSpeedMult;
+    BallPhysics sim = *this;
+    sim.gravity = cfg.gravity;
+    const float g = sim.gravity;
     const float minX = 0.0f;
     const float maxX = (float)(cfg.arenaWidth - 1);
-    const float minY = 0.0f;
-    const float paddlePlaneY = (float)cfg.paddleY - 0.5f;
-    const float simDt = constrainFloat(0.015f / fmaxf(1.0f, localScale * 0.6f), 0.0015f, 0.015f);
+    const float contactY = (float)cfg.paddleY - 0.5f - cfg.ballRadius;
 
-    if (simVy > 0.0f && simY >= paddlePlaneY) {
-      return constrainFloat(simX, minX, maxX);
+    if (sim.velocityY > 0.0f && sim.ballY >= contactY) {
+      return constrainFloat(sim.ballX, minX, maxX);
     }
 
-    for (int i = 0; i < 400; i++) {
-      simVy += effG * simDt;
-      simX += simVx * simDt;
-      simY += simVy * simDt;
+    const float simDt = 0.006f;
+    for (int i = 0; i < 600; i++) {
+      sim.ballX += sim.velocityX * simDt;
+      sim.ballY += sim.velocityY * simDt + 0.5f * g * simDt * simDt;
+      sim.velocityY += g * simDt;
+      sim.resolveWalls(cfg);
 
-      if (simX < minX) {
-        simX = constrainFloat(-simX, minX, maxX);
-        simVx = fabsf(simVx) * cfg.wallDamping;
-        float minVx = 1.2f * localScale;
-        if (simVx < minVx) simVx = minVx;
-      } else if (simX > maxX) {
-        simX = constrainFloat(2.0f * maxX - simX, minX, maxX);
-        simVx = -fabsf(simVx) * cfg.wallDamping;
-        float minVx = 1.2f * localScale;
-        if (simVx > -minVx) simVx = -minVx;
-      }
-
-      if (simY < minY) {
-        simY = constrainFloat(-simY, minY, (float)cfg.paddleY);
-        simVy = fabsf(simVy) * cfg.wallDamping;
-        float minVy = 1.5f * localScale;
-        if (simVy < minVy) simVy = minVy;
-      }
-
-      if (simVy > 0.0f && simY >= paddlePlaneY) {
-        return constrainFloat(simX, minX, maxX);
+      if (sim.velocityY > 0.0f && sim.ballY >= contactY) {
+        return constrainFloat(sim.ballX, minX, maxX);
       }
     }
 
-    return constrainFloat(simX, minX, maxX);
+    return constrainFloat(sim.ballX, minX, maxX);
   }
 
 private:
   float paddleCooldown = 0.0f;
-  int verticalBounceCount = 0;
 
   static float constrainFloat(float v, float lo, float hi) {
     if (v < lo) return lo;
@@ -472,35 +475,209 @@ private:
     return v;
   }
 
-  static float gravityVelScale(float g) {
-    if (!isfinite(g) || g <= 0.0f) return 1.0f;
-    return constrainFloat(sqrtf(g / 10.5f), 0.50f, 2.50f);
-  }
+  // Real wall & ceiling reflection with restitution & solid-sphere spin friction
+  bool resolveWalls(const GameConfig &cfg) {
+    bool hit = false;
+    const float minX = 0.0f;
+    const float maxX = (float)(cfg.arenaWidth - 1);
+    const float minY = 0.0f;
+    const float R = (cfg.ballRadius > 0.05f) ? cfg.ballRadius : 0.5f;
+    const float e = constrainFloat(cfg.wallDamping, 0.0f, 1.0f);
+    const float mu = constrainFloat(cfg.wallFriction, 0.0f, 1.5f);
 
-  void applyPaddleBounce(const GameConfig &cfg, float paddleX, float hitX) {
-    float paddleCenter = paddleX + (float)(cfg.paddleWidth - 1) * 0.5f;
-    float halfSpan = (float)cfg.paddleWidth * 0.5f;
-    float offset = constrainFloat((hitX - paddleCenter) / halfSpan, -1.0f, 1.0f);
-
-    float jitter = ((float)random(-100, 101) / 100.0f) * cfg.randomVariation;
-    float targetVx = offset * (cfg.maxVelX * 0.78f * speedScale) + velocityX * 0.22f + jitter;
-    float maxScaledVx = cfg.maxVelX * speedScale;
-    targetVx = constrainFloat(targetVx, -maxScaledVx, maxScaledVx);
-
-    if (fabsf(targetVx) < 0.85f * speedScale) {
-      verticalBounceCount++;
-      if (verticalBounceCount >= 2) {
-        targetVx = ((random(0, 2) == 0) ? -1.0f : 1.0f) * (1.8f * speedScale + fabsf(jitter));
-        verticalBounceCount = 0;
+    if (ballX < minX) {
+      ballX = constrainFloat(-ballX, minX, maxX);
+      if (velocityX < 0.0f) {
+        float vn = fabsf(velocityX);
+        velocityX = vn * e;
+        float jn = (1.0f + e) * vn;
+        float vcy = velocityY - omega * R; // contact r = (-R, 0)
+        float jt = constrainFloat(-(2.0f / 7.0f) * vcy, -mu * jn, mu * jn);
+        velocityY += jt;
+        omega -= (2.5f / R) * jt;
       }
-    } else {
-      verticalBounceCount = 0;
+      hit = true;
+    } else if (ballX > maxX) {
+      ballX = constrainFloat(2.0f * maxX - ballX, minX, maxX);
+      if (velocityX > 0.0f) {
+        float vn = fabsf(velocityX);
+        velocityX = -vn * e;
+        float jn = (1.0f + e) * vn;
+        float vcy = velocityY + omega * R; // contact r = (+R, 0)
+        float jt = constrainFloat(-(2.0f / 7.0f) * vcy, -mu * jn, mu * jn);
+        velocityY += jt;
+        omega += (2.5f / R) * jt;
+      }
+      hit = true;
     }
 
-    float edgeFactor = fabsf(offset);
-    float baseVy = cfg.maxBounceVelY - edgeFactor * (cfg.maxBounceVelY - cfg.minBounceVelY);
-    velocityX = targetVx;
-    velocityY = -(baseVy * speedScale * gravityVelScale(gravity));
+    if (ballY < minY) {
+      ballY = constrainFloat(-ballY, minY, (float)cfg.paddleY);
+      if (velocityY < 0.0f) {
+        float vn = fabsf(velocityY);
+        velocityY = vn * e;
+        float jn = (1.0f + e) * vn;
+        float vcx = velocityX + omega * R; // contact r = (0, -R)
+        float jt = constrainFloat(-(2.0f / 7.0f) * vcx, -mu * jn, mu * jn);
+        velocityX += jt;
+        omega += (2.5f / R) * jt;
+      }
+      hit = true;
+    }
+
+    return hit;
+  }
+
+  // Exact constant-gravity sub-step + walls + capsule paddle (flat top + rounded endcaps)
+  void updateSubstep(float stepDt,
+                     const GameConfig &cfg,
+                     float paddleX,
+                     float paddleVelX,
+                     bool &hitPaddle,
+                     bool &hitWall,
+                     bool &missedBottom) {
+    hitPaddle = false;
+    hitWall = false;
+    missedBottom = false;
+
+    if (paddleCooldown > 0.0f) {
+      paddleCooldown -= stepDt;
+      if (paddleCooldown < 0.0f) paddleCooldown = 0.0f;
+    }
+
+    // Exact kinematics under constant downward gravity (zero Euler energy drift)
+    ballX += velocityX * stepDt;
+    ballY += velocityY * stepDt + 0.5f * gravity * stepDt * stepDt;
+    velocityY += gravity * stepDt;
+
+    if (resolveWalls(cfg)) hitWall = true;
+
+    // Capsule paddle collision: flat horizontal top [paddleX..paddleX+width-1] + rounded endcaps
+    const float R = (cfg.ballRadius > 0.05f) ? cfg.ballRadius : 0.5f;
+    const float paddleTopY = (float)cfg.paddleY - 0.5f;
+    const float segLeft = paddleX;
+    const float segRight = paddleX + (float)(cfg.paddleWidth - 1);
+
+    if (paddleCooldown <= 0.0f && ballY <= paddleTopY + 0.15f) {
+      float closestX = constrainFloat(ballX, segLeft, segRight);
+      float dx = ballX - closestX;
+      float dy = ballY - paddleTopY;
+      float distSq = dx * dx + dy * dy;
+
+      if (distSq <= R * R) {
+        float nx = 0.0f, ny = -1.0f;
+        float dist = sqrtf(distSq);
+        if (dist > 1e-5f) {
+          nx = dx / dist;
+          ny = dy / dist;
+        }
+
+        // Relative velocity at contact against moving paddle (paddleVelY = 0)
+        float rvx = velocityX - paddleVelX;
+        float rvy = velocityY;
+        float vn = rvx * nx + rvy * ny;
+
+        if (vn < 0.0f) {
+          // Separate ball flush to paddle surface
+          ballX = constrainFloat(closestX + nx * R, 0.0f, (float)(cfg.arenaWidth - 1));
+          ballY = constrainFloat(paddleTopY + ny * R, 0.0f, (float)cfg.paddleY);
+
+          const float e = constrainFloat(cfg.paddleRestitution, 0.0f, 1.0f);
+          const float mu = constrainFloat(cfg.paddleFriction, 0.0f, 1.5f);
+
+          // Normal impulse (massive driven paddle)
+          float jn = -(1.0f + e) * vn;
+          velocityX += jn * nx;
+          velocityY += jn * ny;
+
+          // Tangential Coulomb friction with solid-sphere spin (I = 2/5 m R^2)
+          // Tangent t = (-ny, nx) -> for flat top n=(0,-1), t=(1,0)
+          float tx = -ny;
+          float ty = nx;
+          float postRvx = velocityX - paddleVelX;
+          float postRvy = velocityY;
+          float vt = (postRvx * tx + postRvy * ty) - omega * R;
+          float jt = constrainFloat(-(2.0f / 7.0f) * vt, -mu * jn, mu * jn);
+          velocityX += jt * tx;
+          velocityY += jt * ty;
+          omega -= (2.5f / R) * jt;
+
+          paddleCooldown = 0.015f;
+          hitPaddle = true;
+          return;
+        }
+      }
+    }
+
+    if (ballY > (float)cfg.paddleY + 0.45f) {
+      ballY = (float)cfg.paddleY;
+      missedBottom = true;
+    }
+  }
+
+  // Real 2D equal-mass rigid-sphere collision with restitution, Coulomb friction & spin
+  static void resolveBallCollisions(BallPhysics *arr, int count, const GameConfig &cfg) {
+    const float R = (cfg.ballRadius > 0.05f) ? cfg.ballRadius : 0.5f;
+    const float minDist = 2.0f * R;
+    const float minDistSq = minDist * minDist;
+    const float e = constrainFloat(cfg.ballRestitution, 0.0f, 1.0f);
+    const float mu = constrainFloat(cfg.wallFriction, 0.0f, 1.5f);
+    const float minX = 0.0f;
+    const float maxX = (float)(cfg.arenaWidth - 1);
+    const float minY = 0.0f;
+    const float maxY = (float)cfg.paddleY;
+
+    for (int i = 0; i < count; i++) {
+      if (!arr[i].active) continue;
+      for (int j = i + 1; j < count; j++) {
+        if (!arr[j].active) continue;
+
+        float dx = arr[j].ballX - arr[i].ballX;
+        float dy = arr[j].ballY - arr[i].ballY;
+        float distSq = dx * dx + dy * dy;
+        if (distSq >= minDistSq) continue;
+
+        float nx = 1.0f, ny = 0.0f;
+        float dist = sqrtf(distSq);
+        if (dist > 1e-5f) {
+          nx = dx / dist;
+          ny = dy / dist;
+        }
+
+        // Positional separation (equal mass)
+        float halfOverlap = 0.5f * (minDist - dist);
+        arr[i].ballX = constrainFloat(arr[i].ballX - nx * halfOverlap, minX, maxX);
+        arr[i].ballY = constrainFloat(arr[i].ballY - ny * halfOverlap, minY, maxY);
+        arr[j].ballX = constrainFloat(arr[j].ballX + nx * halfOverlap, minX, maxX);
+        arr[j].ballY = constrainFloat(arr[j].ballY + ny * halfOverlap, minY, maxY);
+
+        float rvx = arr[j].velocityX - arr[i].velocityX;
+        float rvy = arr[j].velocityY - arr[i].velocityY;
+        float vn = rvx * nx + rvy * ny;
+        if (vn >= 0.0f) continue;
+
+        // Equal-mass normal impulse
+        float jn = -0.5f * (1.0f + e) * vn;
+        arr[i].velocityX -= jn * nx;
+        arr[i].velocityY -= jn * ny;
+        arr[j].velocityX += jn * nx;
+        arr[j].velocityY += jn * ny;
+
+        // Tangential friction coupling solid-sphere spin (1/m_eff,t = 7)
+        float tx = -ny;
+        float ty = nx;
+        float vt = ((arr[j].velocityX - arr[i].velocityX) * tx
+                  + (arr[j].velocityY - arr[i].velocityY) * ty)
+                  - R * (arr[i].omega + arr[j].omega);
+        float jt = constrainFloat(-vt / 7.0f, -mu * jn, mu * jn);
+        arr[i].velocityX -= jt * tx;
+        arr[i].velocityY -= jt * ty;
+        arr[j].velocityX += jt * tx;
+        arr[j].velocityY += jt * ty;
+        arr[i].omega -= (2.5f / R) * jt;
+        arr[j].omega -= (2.5f / R) * jt;
+      }
+    }
   }
 };
 
@@ -806,12 +983,31 @@ public:
     return (((dxBin * RL_VY_BINS + vyBin) * RL_Y_BINS + yBin) * RL_VX_BINS) + vxBin;
   }
 
-  // Epsilon-greedy + least-visited uniform action selection & UCB bonus
-  // 100% pure Q-table decision (NO hardcoded deadband override!)
-  int chooseAction(int state, float relDx = 99.0f) const {
+  // Smart hybrid schedule: every 5 rounds, 4 run in Exam Mode (pure greedy)
+  // and 1 runs in Training Mode (epsilon-greedy + UCB exploration).
+  bool isExamEpisode() const {
+    return (episodes % 5) != 0;
+  }
+
+  // Action selection:
+  //   - greedyExam == true  -> Exam Mode: pure argmax(Q), zero random moves, zero UCB
+  //   - greedyExam == false -> Training Mode: epsilon-greedy least-visited + UCB bonus
+  int chooseAction(int state, float relDx = 99.0f, bool greedyExam = false) const {
     (void)relDx;
     if (state < 0) state = 0;
     if (state >= RL_NUM_STATES) state = RL_NUM_STATES - 1;
+
+    if (greedyExam) {
+      float bestQ = qTable[state][1];
+      int bestAction = 1;
+      for (int a = 0; a < RL_NUM_ACTIONS; a++) {
+        if (qTable[state][a] > bestQ) {
+          bestQ = qTable[state][a];
+          bestAction = a;
+        }
+      }
+      return bestAction;
+    }
 
     // During exploration, prefer the least-visited action to spread data uniformly!
     float r = (float)random(0, 1000) / 1000.0f;
@@ -949,10 +1145,10 @@ private:
 };
 
 // =======================================================================
-// 5B. MetaQLearningAgent: Real On-Device Tabular Q-Learning for FULL Control
-//     - Controls ALL game/physics/tray/ball/RL parameters via reward ONLY
-//     - NO hardcoded if/else curriculum deciding BALL +1 / SPEED UP / TRAY
-//     - 30 states x 14 actions = 420 floats (~1.6 KB RAM)
+// 5B. MetaQLearningAgent: Real On-Device Tabular Q-Learning for Arena Control
+//     - Controls balls, tray width, gravity, arc & Agent 1 RL params via reward
+//     - Speed/speed-mult/tray-speed handed off to Agent 3 (SpeedQLearningAgent)
+//     - 30 states x 10 actions = 300 floats (~1.2 KB RAM)
 // =======================================================================
 class MetaQLearningAgent {
 public:
@@ -1094,20 +1290,16 @@ public:
 
   static const char *actionName(int a) {
     switch (a) {
-      case 0:  return "HOLD";
-      case 1:  return "BALL +1";
-      case 2:  return "BALL -1";
-      case 3:  return "SPEED UP";
-      case 4:  return "SPEED DN";
-      case 5:  return "TRAY -1";
-      case 6:  return "TRAY +1";
-      case 7:  return "GRAV UP";
-      case 8:  return "GRAV DN";
-      case 9:  return "TRAY SPD+";
-      case 10: return "TRAY SPD-";
-      case 11: return "VX/ARC+";
-      case 12: return "VX/ARC-";
-      case 13: return "RL TUNE";
+      case 0: return "HOLD";
+      case 1: return "BALL +1";
+      case 2: return "BALL -1";
+      case 3: return "TRAY -1";
+      case 4: return "TRAY +1";
+      case 5: return "GRAV UP";
+      case 6: return "GRAV DN";
+      case 7: return "VX/ARC+";
+      case 8: return "VX/ARC-";
+      case 9: return "RL TUNE";
       default: return "HOLD";
     }
   }
@@ -1115,6 +1307,327 @@ public:
 private:
   float   qTable[META_NUM_STATES][META_NUM_ACTIONS];
   uint8_t visits[META_NUM_STATES][META_NUM_ACTIONS];
+};
+
+// =======================================================================
+// 5C. SpeedQLearningAgent: Dual-Rate On-Device Tabular Q-Learning Agent
+//     - Fast 20ms loop: precise speed mult (currentTrayGear) control
+//       144 states x 5 actions = 720 floats (~2.8 KB RAM)
+//     - Macro 3-ep loop: game speed (levelSpeed) & tray move speed
+//       36 states x 5 actions = 180 floats (~0.7 KB RAM)
+//     - Total Agent 3 brain = 900 floats (~3.5 KB RAM)
+// =======================================================================
+class SpeedQLearningAgent {
+public:
+  // Macro loop hyperparameters (game speed & base tray speed, every 3 episodes)
+  float alpha       = 0.20f;
+  float gamma       = 0.90f;
+  float epsilon     = 0.90f;
+  float minEpsilon  = 0.08f;
+  float decayFactor = 0.994f;
+
+  int   decisions   = 0;
+  float avgReward   = 0.0f;
+  bool  hasPrev     = false;
+  int   prevState   = 0;
+  int   prevAction  = 0;
+  float prevFitness = 0.0f;
+
+  // Fast 20ms loop hyperparameters (speed mult / currentTrayGear)
+  float fastAlpha       = 0.14f;
+  float fastGamma       = 0.92f;
+  float fastEpsilon     = 0.85f;
+  float fastMinEpsilon  = 0.04f;
+  float fastDecayFactor = 0.9994f;
+
+  int   fastDecisions  = 0;
+  float fastAvgReward  = 0.0f;
+  bool  fastHasPrev    = false;
+  int   fastPrevState  = 0;
+  int   fastPrevAction = 0;
+  float fastPrevAbsDx  = 0.0f;
+
+  SpeedQLearningAgent() { reset(); }
+
+  void reset() {
+    for (int s = 0; s < SPEED_NUM_STATES; s++) {
+      for (int a = 0; a < SPEED_NUM_ACTIONS; a++) {
+        qTable[s][a] = 0.0f;
+        visits[s][a] = 0;
+      }
+    }
+    epsilon = 0.90f;
+    decisions = 0;
+    avgReward = 0.0f;
+    hasPrev = false;
+    prevState = 0;
+    prevAction = 0;
+    prevFitness = 0.0f;
+
+    for (int s = 0; s < SPEED_FAST_NUM_STATES; s++) {
+      for (int a = 0; a < SPEED_FAST_NUM_ACTIONS; a++) {
+        fastQTable[s][a] = 0.0f;
+        fastVisits[s][a] = 0;
+      }
+    }
+    fastEpsilon = 0.85f;
+    fastDecisions = 0;
+    fastAvgReward = 0.0f;
+    resetFastEpisode();
+  }
+
+  void resetFastEpisode() {
+    fastHasPrev = false;
+    fastPrevState = 0;
+    fastPrevAction = 0;
+    fastPrevAbsDx = 0.0f;
+  }
+
+  void boostExploration(float floorEps) {
+    if (floorEps < minEpsilon) floorEps = minEpsilon;
+    if (epsilon < floorEps) epsilon = floorEps;
+    float fFloor = floorEps * 0.8f;
+    if (fFloor < fastMinEpsilon) fFloor = fastMinEpsilon;
+    if (fastEpsilon < fFloor) fastEpsilon = fFloor;
+  }
+
+  // Macro state (game speed, speed mult, performance, base tray speed)
+  int encodeState(float levelSpeed, float trayGear, float avgRatio, float winRate, float paddleMoveSpeed) const {
+    int lBin = (levelSpeed < 1.5f) ? 0 : ((levelSpeed < 3.0f) ? 1 : 2);
+    int gBin = (trayGear < 1.15f) ? 0 : 1;
+    float perf = winRate * 0.6f + avgRatio * 0.4f;
+    int pBin = (perf < 0.35f) ? 0 : ((perf < 0.70f) ? 1 : 2);
+    int tBin = (paddleMoveSpeed < 22.0f) ? 0 : 1;
+    return (((lBin * SPEED_GEAR_BINS + gBin) * SPEED_PERF_BINS + pBin) * SPEED_TRAY_BINS) + tBin;
+  }
+
+  // Fast 20ms state (|dx|, ball urgency, current speed mult, game speed)
+  int encodeFastState(float absDx, float ballY, float vy, float trayGear, float levelSpeed) const {
+    int dxBin = (absDx < 0.75f) ? 0 : ((absDx < 2.0f) ? 1 : ((absDx < 4.5f) ? 2 : 3));
+    int uBin  = (vy < 0.0f) ? 0 : ((ballY < 4.5f) ? 1 : 2);
+    int gBin  = (trayGear < 0.75f) ? 0 : ((trayGear < 1.25f) ? 1 : ((trayGear < 2.25f) ? 2 : 3));
+    int lBin  = (levelSpeed < 1.5f) ? 0 : ((levelSpeed < 3.0f) ? 1 : 2);
+    return (((dxBin * SPEED_FAST_URG_BINS + uBin) * SPEED_FAST_GEAR_BINS + gBin) * SPEED_FAST_LVL_BINS) + lBin;
+  }
+
+  int chooseAction(int state) const {
+    if (state < 0) state = 0;
+    if (state >= SPEED_NUM_STATES) state = SPEED_NUM_STATES - 1;
+
+    float r = (float)random(0, 1000) / 1000.0f;
+    if (r < epsilon) {
+      uint8_t minV = visits[state][0];
+      for (int a = 1; a < SPEED_NUM_ACTIONS; a++) {
+        if (visits[state][a] < minV) minV = visits[state][a];
+      }
+      int cands[SPEED_NUM_ACTIONS];
+      int n = 0;
+      for (int a = 0; a < SPEED_NUM_ACTIONS; a++) {
+        if (visits[state][a] == minV) cands[n++] = a;
+      }
+      return cands[random(0, n)];
+    }
+
+    float totalV = 1.0f;
+    for (int a = 0; a < SPEED_NUM_ACTIONS; a++) totalV += (float)visits[state][a];
+    float logT = logf(totalV + 1.0f);
+
+    float bestScore = -1e9f;
+    int bestAction = 0;
+    for (int a = 0; a < SPEED_NUM_ACTIONS; a++) {
+      float ucb = 0.55f * sqrtf(logT / ((float)visits[state][a] + 1.0f));
+      float sc = qTable[state][a] + ucb;
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestAction = a;
+      }
+    }
+    return bestAction;
+  }
+
+  int chooseFastAction(int state) const {
+    if (state < 0) state = 0;
+    if (state >= SPEED_FAST_NUM_STATES) state = SPEED_FAST_NUM_STATES - 1;
+
+    float r = (float)random(0, 1000) / 1000.0f;
+    if (r < fastEpsilon) {
+      uint8_t minV = fastVisits[state][0];
+      for (int a = 1; a < SPEED_FAST_NUM_ACTIONS; a++) {
+        if (fastVisits[state][a] < minV) minV = fastVisits[state][a];
+      }
+      int cands[SPEED_FAST_NUM_ACTIONS];
+      int n = 0;
+      for (int a = 0; a < SPEED_FAST_NUM_ACTIONS; a++) {
+        if (fastVisits[state][a] == minV) cands[n++] = a;
+      }
+      return cands[random(0, n)];
+    }
+
+    float totalV = 1.0f;
+    for (int a = 0; a < SPEED_FAST_NUM_ACTIONS; a++) totalV += (float)fastVisits[state][a];
+    float logT = logf(totalV + 1.0f);
+
+    float bestScore = -1e9f;
+    int bestAction = 0;
+    for (int a = 0; a < SPEED_FAST_NUM_ACTIONS; a++) {
+      float ucb = 0.30f * sqrtf(logT / ((float)fastVisits[state][a] + 1.0f));
+      float sc = fastQTable[state][a] + ucb;
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestAction = a;
+      }
+    }
+    return bestAction;
+  }
+
+  void learn(int state, int action, float reward, int nextState) {
+    if (state < 0 || state >= SPEED_NUM_STATES || action < 0 || action >= SPEED_NUM_ACTIONS) return;
+    if (nextState < 0) nextState = 0;
+    if (nextState >= SPEED_NUM_STATES) nextState = SPEED_NUM_STATES - 1;
+    if (visits[state][action] < 255) visits[state][action]++;
+
+    float maxNextQ = qTable[nextState][0];
+    for (int a = 1; a < SPEED_NUM_ACTIONS; a++) {
+      if (qTable[nextState][a] > maxNextQ) maxNextQ = qTable[nextState][a];
+    }
+    float target = reward + gamma * maxNextQ;
+    qTable[state][action] += alpha * (target - qTable[state][action]);
+
+    decisions++;
+    if (decisions == 1) avgReward = reward;
+    else avgReward = avgReward * 0.90f + reward * 0.10f;
+
+    epsilon *= decayFactor;
+    if (epsilon < minEpsilon) epsilon = minEpsilon;
+  }
+
+  void learnFast(int state, int action, float reward, int nextState, bool terminal) {
+    if (state < 0 || state >= SPEED_FAST_NUM_STATES || action < 0 || action >= SPEED_FAST_NUM_ACTIONS) return;
+    if (fastVisits[state][action] < 255) fastVisits[state][action]++;
+
+    float maxNextQ = 0.0f;
+    if (!terminal && nextState >= 0 && nextState < SPEED_FAST_NUM_STATES) {
+      maxNextQ = fastQTable[nextState][0];
+      for (int a = 1; a < SPEED_FAST_NUM_ACTIONS; a++) {
+        if (fastQTable[nextState][a] > maxNextQ) maxNextQ = fastQTable[nextState][a];
+      }
+    }
+    float target = reward + (terminal ? 0.0f : (fastGamma * maxNextQ));
+    fastQTable[state][action] += fastAlpha * (target - fastQTable[state][action]);
+
+    fastDecisions++;
+    if (fastDecisions == 1) fastAvgReward = reward;
+    else fastAvgReward = fastAvgReward * 0.95f + reward * 0.05f;
+
+    fastEpsilon *= fastDecayFactor;
+    if (fastEpsilon < fastMinEpsilon) fastEpsilon = fastMinEpsilon;
+  }
+
+  int getCoveragePercent() const {
+    int seen = 0;
+    for (int s = 0; s < SPEED_NUM_STATES; s++) {
+      for (int a = 0; a < SPEED_NUM_ACTIONS; a++) {
+        if (visits[s][a] >= 1) seen++;
+      }
+    }
+    return (seen * 100) / SPEED_TOTAL_Q;
+  }
+
+  int getFastCoveragePercent() const {
+    int seen = 0;
+    for (int s = 0; s < SPEED_FAST_NUM_STATES; s++) {
+      for (int a = 0; a < SPEED_FAST_NUM_ACTIONS; a++) {
+        if (fastVisits[s][a] >= 1) seen++;
+      }
+    }
+    return (seen * 100) / SPEED_FAST_TOTAL_Q;
+  }
+
+  void exportQ(float *outBuf) const {
+    int idx = 0;
+    for (int s = 0; s < SPEED_NUM_STATES; s++)
+      for (int a = 0; a < SPEED_NUM_ACTIONS; a++) outBuf[idx++] = qTable[s][a];
+  }
+
+  void importQ(const float *inBuf) {
+    int idx = 0;
+    for (int s = 0; s < SPEED_NUM_STATES; s++) {
+      for (int a = 0; a < SPEED_NUM_ACTIONS; a++) {
+        float v = inBuf[idx++];
+        if (!isfinite(v) || v > 500.0f || v < -500.0f) v = 0.0f;
+        qTable[s][a] = v;
+      }
+    }
+  }
+
+  void exportVisits(uint8_t *outBuf) const {
+    int idx = 0;
+    for (int s = 0; s < SPEED_NUM_STATES; s++)
+      for (int a = 0; a < SPEED_NUM_ACTIONS; a++) outBuf[idx++] = visits[s][a];
+  }
+
+  void importVisits(const uint8_t *inBuf) {
+    int idx = 0;
+    for (int s = 0; s < SPEED_NUM_STATES; s++)
+      for (int a = 0; a < SPEED_NUM_ACTIONS; a++) visits[s][a] = inBuf[idx++];
+  }
+
+  void exportFastQ(float *outBuf) const {
+    int idx = 0;
+    for (int s = 0; s < SPEED_FAST_NUM_STATES; s++)
+      for (int a = 0; a < SPEED_FAST_NUM_ACTIONS; a++) outBuf[idx++] = fastQTable[s][a];
+  }
+
+  void importFastQ(const float *inBuf) {
+    int idx = 0;
+    for (int s = 0; s < SPEED_FAST_NUM_STATES; s++) {
+      for (int a = 0; a < SPEED_FAST_NUM_ACTIONS; a++) {
+        float v = inBuf[idx++];
+        if (!isfinite(v) || v > 500.0f || v < -500.0f) v = 0.0f;
+        fastQTable[s][a] = v;
+      }
+    }
+  }
+
+  void exportFastVisits(uint8_t *outBuf) const {
+    int idx = 0;
+    for (int s = 0; s < SPEED_FAST_NUM_STATES; s++)
+      for (int a = 0; a < SPEED_FAST_NUM_ACTIONS; a++) outBuf[idx++] = fastVisits[s][a];
+  }
+
+  void importFastVisits(const uint8_t *inBuf) {
+    int idx = 0;
+    for (int s = 0; s < SPEED_FAST_NUM_STATES; s++)
+      for (int a = 0; a < SPEED_FAST_NUM_ACTIONS; a++) fastVisits[s][a] = inBuf[idx++];
+  }
+
+  static const char *actionName(int a) {
+    switch (a) {
+      case 0:  return "HOLD";
+      case 1:  return "GAME SPD+";
+      case 2:  return "GAME SPD-";
+      case 3:  return "TRAY SPD+";
+      case 4:  return "TRAY SPD-";
+      default: return "HOLD";
+    }
+  }
+
+  static const char *fastActionName(int a) {
+    switch (a) {
+      case 0:  return "MULT HOLD";
+      case 1:  return "MULT -0.20";
+      case 2:  return "MULT -0.05";
+      case 3:  return "MULT +0.05";
+      case 4:  return "MULT +0.20";
+      default: return "MULT HOLD";
+    }
+  }
+
+private:
+  float   qTable[SPEED_NUM_STATES][SPEED_NUM_ACTIONS];
+  uint8_t visits[SPEED_NUM_STATES][SPEED_NUM_ACTIONS];
+  float   fastQTable[SPEED_FAST_NUM_STATES][SPEED_FAST_NUM_ACTIONS];
+  uint8_t fastVisits[SPEED_FAST_NUM_STATES][SPEED_FAST_NUM_ACTIONS];
 };
 
 // =======================================================================
@@ -1341,9 +1854,10 @@ public:
   BallPhysics      balls[GAME_MAX_BALLS];
   PaddleController paddle;
   GameInput        input;
-  QLearningAgent     rlAgent;
-  MetaQLearningAgent metaAgent;
-  GameRenderer       renderer;
+  QLearningAgent      rlAgent;
+  MetaQLearningAgent  metaAgent;
+  SpeedQLearningAgent speedAgent;
+  GameRenderer        renderer;
 
   GameEngine() {}
 
@@ -1375,7 +1889,7 @@ public:
   int getActiveBalls() const   { return activeBalls; }
   int getTargetCatches() const { return targetCatches; }
   float getLevelSpeed() const  { return levelSpeed; }
-  float getSpeedScale() const  { return balls[0].speedScale; }
+  float getSpeedScale() const  { return levelSpeed; }
 
   bool getSavedGameModeOn() const { return savedGameModeOn; }
   bool hasRestoredSave() const    { return restoredFromFlash; }
@@ -1417,7 +1931,7 @@ public:
     out.stagePlaySec     = (uint32_t)stagePlaySec;
     out.stageEpisodes    = stageEpisodes;
     out.maxAchievedSpeed = maxAchievedSpeed;
-    out.best5BallSpeed   = best5BallSpeed;
+    out.best3BallSpeed   = best3BallSpeed;
     out.bestFitness      = bestFitness;
 
     out.episodes         = rlAgent.episodes;
@@ -1433,6 +1947,17 @@ public:
     out.metaDecisions    = metaAgent.decisions;
     out.metaEpsilon      = metaAgent.epsilon;
     out.metaAvgReward    = metaAgent.avgReward;
+    out.trayGear         = currentTrayGear;
+    speedAgent.exportQ(out.speedQTable);
+    speedAgent.exportVisits(out.speedVisits);
+    out.speedDecisions   = speedAgent.decisions;
+    out.speedEpsilon     = speedAgent.epsilon;
+    out.speedAvgReward   = speedAgent.avgReward;
+    speedAgent.exportFastQ(out.speedFastQTable);
+    speedAgent.exportFastVisits(out.speedFastVisits);
+    out.speedFastDecisions = speedAgent.fastDecisions;
+    out.speedFastEpsilon   = speedAgent.fastEpsilon;
+    out.speedFastAvgReward = speedAgent.fastAvgReward;
     out.checksum = rlComputeChecksum((const uint8_t *)&out, sizeof(RLSaveData) - sizeof(uint32_t));
   }
 
@@ -1459,8 +1984,8 @@ public:
 
     setPaddleWidthSafe((in.paddleWidth >= 1 && in.paddleWidth <= (GAME_WIDTH - 1)) ? in.paddleWidth : recommendedTrayWidth(activeBalls));
     ensureBalancedTray();
-    setGravitySafe((isfinite(in.gravity) && in.gravity >= 2.0f && in.gravity <= 60.0f) ? in.gravity : 10.5f);
-    config.paddleMoveSpeed = (isfinite(in.paddleMoveSpeed) && in.paddleMoveSpeed >= 2.0f && in.paddleMoveSpeed <= 200.0f)
+    setGravitySafe((isfinite(in.gravity) && in.gravity >= 7.0f && in.gravity <= 16.0f) ? in.gravity : 9.81f);
+    config.paddleMoveSpeed = (isfinite(in.paddleMoveSpeed) && in.paddleMoveSpeed >= 6.0f && in.paddleMoveSpeed <= 45.0f)
                                ? in.paddleMoveSpeed : 13.0f;
     aiReboundBlend       = clampF((float)in.reboundBlendPct / 100.0f, 0.0f, 1.0f);
     aiSteeringAuthority  = clampF((float)in.steeringAuthPct / 100.0f, 0.0f, 1.0f);
@@ -1476,14 +2001,14 @@ public:
     if (isfinite(in.initVelY) && in.initVelY <= -5.0f && in.initVelY >= -20.0f) config.initVelY = in.initVelY;
     if (isfinite(in.minBounceVelY) && in.minBounceVelY >= 5.0f && in.minBounceVelY <= 20.0f) config.minBounceVelY = in.minBounceVelY;
     if (isfinite(in.maxBounceVelY) && in.maxBounceVelY >= config.minBounceVelY && in.maxBounceVelY <= 22.0f) config.maxBounceVelY = in.maxBounceVelY;
-    if (isfinite(in.wallDamping) && in.wallDamping >= 0.85f && in.wallDamping <= 1.00f) config.wallDamping = in.wallDamping;
+    if (isfinite(in.wallDamping) && in.wallDamping >= 0.90f && in.wallDamping <= 0.995f) config.wallDamping = in.wallDamping;
     if (isfinite(in.randomVariation) && in.randomVariation >= 0.0f && in.randomVariation <= 0.80f) config.randomVariation = in.randomVariation;
     if (isfinite(in.speedScalePerHit) && in.speedScalePerHit >= 0.0f && in.speedScalePerHit <= 0.15f) config.speedScalePerHit = in.speedScalePerHit;
 
     stagePlaySec     = (float)in.stagePlaySec;
     stageEpisodes    = in.stageEpisodes;
     maxAchievedSpeed = (isfinite(in.maxAchievedSpeed) && in.maxAchievedSpeed >= 0.25f) ? in.maxAchievedSpeed : levelSpeed;
-    best5BallSpeed   = (isfinite(in.best5BallSpeed) && in.best5BallSpeed >= 0.0f) ? in.best5BallSpeed : 0.0f;
+    best3BallSpeed   = (isfinite(in.best3BallSpeed) && in.best3BallSpeed >= 0.0f) ? in.best3BallSpeed : 0.0f;
     bestFitness      = isfinite(in.bestFitness) ? in.bestFitness : 0.0f;
     currentFitness   = computeMetaFitness(0.0f, 0.0f);
 
@@ -1513,6 +2038,30 @@ public:
     metaWindowWins      = 0;
     metaWindowRatioSum  = 0.0f;
 
+    currentTrayGear = (isfinite(in.trayGear) && in.trayGear >= 0.35f && in.trayGear <= 2.80f)
+                        ? in.trayGear : 1.0f;
+    speedAgent.importQ(in.speedQTable);
+    speedAgent.importVisits(in.speedVisits);
+    speedAgent.decisions    = (in.speedDecisions >= 0) ? in.speedDecisions : 0;
+    speedAgent.epsilon      = (isfinite(in.speedEpsilon) && in.speedEpsilon >= speedAgent.minEpsilon && in.speedEpsilon <= 1.0f)
+                                ? in.speedEpsilon : 0.90f;
+    speedAgent.avgReward    = isfinite(in.speedAvgReward) ? in.speedAvgReward : 0.0f;
+    speedAgent.hasPrev      = false;
+    speedAgent.importFastQ(in.speedFastQTable);
+    speedAgent.importFastVisits(in.speedFastVisits);
+    speedAgent.fastDecisions = (in.speedFastDecisions >= 0) ? in.speedFastDecisions : 0;
+    speedAgent.fastEpsilon   = (isfinite(in.speedFastEpsilon) && in.speedFastEpsilon >= speedAgent.fastMinEpsilon && in.speedFastEpsilon <= 1.0f)
+                                 ? in.speedFastEpsilon : 0.85f;
+    speedAgent.fastAvgReward = isfinite(in.speedFastAvgReward) ? in.speedFastAvgReward : 0.0f;
+    speedAgent.resetFastEpisode();
+    speedWindowCount        = 0;
+    speedWindowWins         = 0;
+    speedWindowRatioSum     = 0.0f;
+    lastSpeedAction         = 0;
+    lastSpeedFastAction     = 0;
+    lastSpeedFastPenalty    = 0.0f;
+    lastInvalidSpeedPenalty = 0.0f;
+
     spawnAllActiveBalls();
     saveDirty = false;
     saveForceNow = false;
@@ -1522,6 +2071,7 @@ public:
   }
 
   // Load saved RL brain + stage from ESP32 NVS flash (safe across power cuts)
+  // Heap-allocated so RLSaveData (~8 KB) never overflows ESP32-C3's 8 KB loopTask stack
   bool loadFromFlash() {
 #if defined(ESP32)
     Preferences prefs;
@@ -1531,25 +2081,36 @@ public:
       prefs.end();
       return false;
     }
-    RLSaveData snap;
-    size_t readLen = prefs.getBytes(RL_SAVE_KEY, &snap, sizeof(snap));
+    RLSaveData *snap = (RLSaveData *)malloc(sizeof(RLSaveData));
+    if (!snap) {
+      prefs.end();
+      return false;
+    }
+    size_t readLen = prefs.getBytes(RL_SAVE_KEY, snap, sizeof(RLSaveData));
     prefs.end();
-    if (readLen != sizeof(RLSaveData)) return false;
-    return importSaveData(snap);
+    bool ok = (readLen == sizeof(RLSaveData)) ? importSaveData(*snap) : false;
+    free(snap);
+    return ok;
 #else
     return false;
 #endif
   }
 
   // Save RL brain + stage immediately to ESP32 NVS flash
+  // Heap-allocated so RLSaveData (~8 KB) never overflows ESP32-C3's 8 KB loopTask stack
   bool saveToFlash(bool gameModeCurrentlyOn) {
 #if defined(ESP32)
-    RLSaveData snap;
-    exportSaveData(snap, gameModeCurrentlyOn);
+    RLSaveData *snap = (RLSaveData *)malloc(sizeof(RLSaveData));
+    if (!snap) return false;
+    exportSaveData(*snap, gameModeCurrentlyOn);
     Preferences prefs;
-    if (!prefs.begin(RL_SAVE_NAMESPACE, false)) return false;
-    size_t written = prefs.putBytes(RL_SAVE_KEY, &snap, sizeof(snap));
+    if (!prefs.begin(RL_SAVE_NAMESPACE, false)) {
+      free(snap);
+      return false;
+    }
+    size_t written = prefs.putBytes(RL_SAVE_KEY, snap, sizeof(RLSaveData));
     prefs.end();
+    free(snap);
     if (written == sizeof(RLSaveData)) {
       saveDirty = false;
       saveForceNow = false;
@@ -1602,7 +2163,7 @@ public:
 
   // Time limits & forced episode gates COMPLETELY REMOVED!
   // Kept strictly as zero-returning stubs for NTP_clock_2.0.ino JSON compatibility.
-  // AI decides progression freely to achieve 5-ball balancing at MAXIMUM speed.
+  // AI decides progression freely to achieve 3-ball balancing at MAXIMUM speed.
   uint32_t getRequiredStageSec(int ballsCount) const {
     (void)ballsCount;
     return 0UL; // No time limit!
@@ -1620,26 +2181,20 @@ public:
 
   int minBalancedTrayWidth(int ballsCount) const {
     if (ballsCount <= 1) return 1;
-    if (ballsCount == 2) return 3;
-    if (ballsCount == 3) return 4;
-    if (ballsCount == 4) return 6;
-    return 7; // 5 balls -> min 7 LEDs
+    if (ballsCount == 2) return 4;
+    return 5; // 3 balls -> min 5 LEDs
   }
 
   int recommendedTrayWidth(int ballsCount) const {
-    if (ballsCount == 1) return 3;
-    if (ballsCount == 2) return 4;
-    if (ballsCount == 3) return 5;
-    if (ballsCount == 4) return 7;
-    return 8; // 5 balls -> 8 LEDs
+    if (ballsCount <= 1) return 3;
+    if (ballsCount == 2) return 5;
+    return 6; // 3 balls -> 6 LEDs
   }
 
   int maxBalancedTrayWidth(int ballsCount) const {
-    if (ballsCount == 1) return 3;
-    if (ballsCount == 2) return 4;
-    if (ballsCount == 3) return 5;
-    if (ballsCount == 4) return 8;
-    return 9; // 5 balls -> max 9 LEDs
+    if (ballsCount <= 1) return 3;
+    if (ballsCount == 2) return 5;
+    return 6; // 3 balls -> max 6 LEDs
   }
 
   void ensureBalancedTray() {
@@ -1699,7 +2254,7 @@ public:
     episodesSinceWin = 0;
     recoverStep = 0;
     maxAchievedSpeed = 1.0f;
-    best5BallSpeed = 0.0f;
+    best3BallSpeed = 0.0f;
     lastWinSpeed = 1.0f;
     lastWinGravity = defaults.gravity;
     lastWinInitVelX = defaults.initVelX;
@@ -1717,6 +2272,21 @@ public:
     metaWindowRatioSum   = 0.0f;
     lastMetaAction       = 0;
     lastInvalidMetaPenalty = 0.0f;
+    metaBallShare[0]     = 0.34f;
+    metaBallShare[1]     = 0.33f;
+    metaBallShare[2]     = 0.33f;
+    for (int i = 0; i < GAME_MAX_BALLS; i++) {
+      ballEp[i]   = 0;
+      ballWins[i] = 0;
+    }
+    speedWindowCount     = 0;
+    speedWindowWins      = 0;
+    speedWindowRatioSum  = 0.0f;
+    lastSpeedAction      = 0;
+    lastSpeedFastAction  = 0;
+    lastSpeedFastPenalty = 0.0f;
+    lastSpeedDecisionMs  = 0;
+    lastInvalidSpeedPenalty = 0.0f;
 
     setPaddleWidthSafe(recommendedTrayWidth(1));
     setGravitySafe(defaults.gravity);
@@ -1725,6 +2295,7 @@ public:
     rlAgent.minEpsilon  = 0.04f;
     rlAgent.decayFactor = 0.995f;
     metaAgent.reset();
+    speedAgent.reset();
     resetPerfWindow();
     aiDecision = "PURE RL";
   }
@@ -1769,13 +2340,15 @@ public:
       simPaddle.reset(config);
       spawnBallsInto(simBalls, activeBalls, levelSpeed, simPaddle.getCenterX());
       rlAgent.resetEpisode();
+      speedAgent.resetFastEpisode();
 
       int epScore = 0;
       bool won = false;
       bool lost = false;
       int rlAction = 1;
-      float simDt = (levelSpeed > 4.0f) ? 0.01f : 0.02f;
-      int decisionEvery = (int)roundf(((float)aiDecisionIntervalMs / 1000.0f) / simDt);
+      float wallDt = 0.02f;
+      float simDt = wallDt * levelSpeed;
+      int decisionEvery = (int)roundf(((float)aiDecisionIntervalMs / 1000.0f) / wallDt);
       if (decisionEvery < 1) decisionEvery = 1;
       if (decisionEvery > 6) decisionEvery = 6;
       int stepsRun = 0;
@@ -1798,24 +2371,26 @@ public:
             rlAgent.learn(rlAgent.prevState, rlAgent.prevAction, reward, curState, false);
           }
 
-          rlAction = rlAgent.chooseAction(curState, relDx);
+          rlAction = rlAgent.chooseAction(curState, relDx, rlAgent.isExamEpisode());
           rlAgent.hasPrev = true;
           rlAgent.prevState = curState;
           rlAgent.prevAction = rlAction;
           rlAgent.prevAbsDx = curAbsDx;
         }
 
-        // 100% PURE Q-Learning action: LEFT / STAY / RIGHT ONLY (NO moveToward / gear / blend!)
-        applyActionToPaddle(simPaddle, rlAction, simDt, levelSpeed);
+        // Agent 3 fast loop: every 20ms step tunes speed mult (currentTrayGear)
+        updateSpeedMult20ms(ub, simPaddle.getCenterX());
+
+        // Move paddle in uniform sim-time & capture true instantaneous velocity for friction
+        float prevPaddleX = simPaddle.paddleX;
+        applyActionToPaddle(simPaddle, rlAction, simDt, 1.0f);
+        float paddleVx = (simDt > 1e-6f) ? ((simPaddle.paddleX - prevPaddleX) / simDt) : 0.0f;
 
         int hitCount = 0;
         bool anyMiss = false;
-        for (int b = 0; b < activeBalls; b++) {
-          bool hp = false, hw = false, miss = false;
-          simBalls[b].update(simDt, config, simPaddle.paddleX, levelSpeed, epScore, hp, hw, miss);
-          if (hp) hitCount++;
-          if (miss) anyMiss = true;
-        }
+        BallPhysics::stepWorld(simBalls, activeBalls, simDt, config,
+                               simPaddle.paddleX, paddleVx, levelSpeed,
+                               hitCount, anyMiss);
 
         if (hitCount > 0) {
           epScore += hitCount;
@@ -1832,6 +2407,13 @@ public:
             rlAgent.learn(rlAgent.prevState, rlAgent.prevAction, 10.0f * (float)hitCount, ns, false);
             rlAgent.prevAbsDx = fabsf(pb.ballX - simPaddle.getCenterX());
             rlAgent.prevState = ns;
+            if (speedAgent.fastHasPrev) {
+              int sNs = speedAgent.encodeFastState(fabsf(pb.ballX - simPaddle.getCenterX()),
+                                                   pb.ballY, pb.velocityY, currentTrayGear, levelSpeed);
+              speedAgent.learnFast(speedAgent.fastPrevState, speedAgent.fastPrevAction, 4.0f * (float)hitCount, sNs, false);
+              speedAgent.fastPrevState = sNs;
+              speedAgent.fastPrevAbsDx = fabsf(pb.ballX - simPaddle.getCenterX());
+            }
           }
           if (epScore >= targetCatches) {
             won = true;
@@ -1843,12 +2425,15 @@ public:
           if (rlAgent.hasPrev) {
             rlAgent.learn(rlAgent.prevState, rlAgent.prevAction, -10.0f, rlAgent.prevState, true);
           }
+          if (speedAgent.fastHasPrev) {
+            speedAgent.learnFast(speedAgent.fastPrevState, speedAgent.fastPrevAction, -5.0f, speedAgent.fastPrevState, true);
+          }
           lost = true;
           break;
         }
       }
 
-      stagePlaySec += (float)stepsRun * simDt;
+      stagePlaySec += (float)stepsRun * wallDt;
       if (!lost && !won && epScore >= targetCatches) won = true;
       onEpisodeFinished(won, epScore);
 
@@ -1937,6 +2522,9 @@ public:
       }
     }
 
+    float prevPaddleX = paddle.paddleX;
+    float simDt = dt * levelSpeed;
+
     if (state == GAME_PLAYING) {
       if (aiMode == AI_RL) {
         updatePaddleRL(dt, nowMs);
@@ -1949,6 +2537,9 @@ public:
       updatePaddleFromInput(dt);
     }
 
+    float paddleVelX = (simDt > 1e-6f) ? ((paddle.paddleX - prevPaddleX) / simDt) : 0.0f;
+    lastPaddleVelX = paddleVelX;
+
     switch (state) {
       case GAME_READY:
         balls[0].hoverAbovePaddle(config, paddle.getCenterX(), nowMs);
@@ -1957,10 +2548,12 @@ public:
           state = GAME_PLAYING;
           stateEnterMs = nowMs;
           lastDecisionMs = 0;
+          lastSpeedDecisionMs = 0;
           score = 0;
           lastRoundWon = false;
           countdownActive = false;
           rlAgent.resetEpisode();
+          speedAgent.resetFastEpisode();
           spawnAllActiveBalls();
         }
         break;
@@ -1972,17 +2565,9 @@ public:
         int hitCount = 0;
         bool anyMiss = false;
 
-        for (int b = 0; b < activeBalls; b++) {
-          bool hitPaddle = false;
-          bool hitWall = false;
-          bool missedBottom = false;
-
-          balls[b].update(dt, config, paddle.paddleX, levelSpeed, score,
-                          hitPaddle, hitWall, missedBottom);
-
-          if (hitPaddle) hitCount++;
-          if (missedBottom) anyMiss = true;
-        }
+        BallPhysics::stepWorld(balls, activeBalls, simDt, config,
+                               paddle.paddleX, paddleVelX, levelSpeed,
+                               hitCount, anyMiss);
 
         if (hitCount > 0) {
           score += hitCount;
@@ -1991,14 +2576,21 @@ public:
           pickNextAiAimOffset();
           if (aiMode == AI_RL) {
             rlAgent.totalCatches += hitCount;
+            int postIdx = selectUrgentBallRaw(balls, activeBalls, paddle.getCenterX());
+            const BallPhysics &pb = balls[postIdx];
             if (rlAgent.hasPrev) {
-              int postIdx = selectUrgentBallRaw(balls, activeBalls, paddle.getCenterX());
-              const BallPhysics &pb = balls[postIdx];
               int ns = rlAgent.encodeState(paddle.getCenterX(), pb.ballX, pb.ballY,
                                            pb.velocityX, pb.velocityY);
               rlAgent.learn(rlAgent.prevState, rlAgent.prevAction, 10.0f * (float)hitCount, ns, false);
               rlAgent.prevAbsDx = fabsf(pb.ballX - paddle.getCenterX());
               rlAgent.prevState = ns;
+            }
+            if (speedAgent.fastHasPrev) {
+              int sNs = speedAgent.encodeFastState(fabsf(pb.ballX - paddle.getCenterX()),
+                                                   pb.ballY, pb.velocityY, currentTrayGear, levelSpeed);
+              speedAgent.learnFast(speedAgent.fastPrevState, speedAgent.fastPrevAction, 4.0f * (float)hitCount, sNs, false);
+              speedAgent.fastPrevState = sNs;
+              speedAgent.fastPrevAbsDx = fabsf(pb.ballX - paddle.getCenterX());
             }
           }
           if (score > highScore) {
@@ -2015,6 +2607,8 @@ public:
             spawnAllActiveBalls();
             lastLevelUpMs = nowMs;
             lastDecisionMs = 0;
+            lastSpeedDecisionMs = 0;
+            speedAgent.resetFastEpisode();
             break; // Never also process a simultaneous miss after winning the round!
           }
         }
@@ -2026,6 +2620,10 @@ public:
             if (rlAgent.hasPrev) {
               rlAgent.learn(rlAgent.prevState, rlAgent.prevAction, -10.0f, rlAgent.prevState, true);
             }
+            if (speedAgent.fastHasPrev) {
+              speedAgent.learnFast(speedAgent.fastPrevState, speedAgent.fastPrevAction, -5.0f, speedAgent.fastPrevState, true);
+            }
+            speedAgent.resetFastEpisode();
             onEpisodeFinished(false, score);
           }
           state = GAME_OVER;
@@ -2062,15 +2660,15 @@ public:
   }
 
   void applyTuning(float newGravity, float newBaseSpeed, float newPaddleSpeed = -1.0f) {
-    if (isfinite(newGravity) && newGravity >= 2.0f && newGravity <= 60.0f) {
+    if (isfinite(newGravity) && newGravity >= 4.0f && newGravity <= 24.0f) {
       config.gravity = newGravity;
       for (int b = 0; b < GAME_MAX_BALLS; b++) balls[b].setGravity(newGravity);
     }
-    if (isfinite(newBaseSpeed) && newBaseSpeed >= 1.0f && newBaseSpeed <= 30.0f) {
+    if (isfinite(newBaseSpeed) && newBaseSpeed >= 1.0f && newBaseSpeed <= 15.0f) {
       config.initVelX = newBaseSpeed;
       config.maxVelX = newBaseSpeed * 2.15f;
     }
-    if (isfinite(newPaddleSpeed) && newPaddleSpeed >= 1.0f && newPaddleSpeed <= 200.0f) {
+    if (isfinite(newPaddleSpeed) && newPaddleSpeed >= 6.0f && newPaddleSpeed <= 45.0f) {
       config.paddleMoveSpeed = newPaddleSpeed;
     }
   }
@@ -2090,19 +2688,19 @@ public:
     if (normPaddle > 1.0f) normPaddle = 1.0f;
 
     int winPct = (rlAgent.episodes > 0) ? ((rlAgent.wins * 100) / rlAgent.episodes) : 0;
-    float pSpeedScale = (levelSpeed > 1.0f) ? (1.0f + (levelSpeed - 1.0f) * 0.90f) : (0.90f + 0.10f * levelSpeed);
-    float effTraySpeed = config.paddleMoveSpeed * pSpeedScale * currentTrayGear;
+    float effTraySpeed = config.paddleMoveSpeed * levelSpeed * currentTrayGear;
     const char *actionLabel = (currentRlAction == 0) ? "LEFT" : ((currentRlAction == 2) ? "RIGHT" : "STAY");
 
     String json;
-    json.reserve(960);
+    json.reserve(1408);
     json += "{";
     json += "\"enabled\":" + String(isEnabled() ? "true" : "false") + ",";
     json += "\"autoPlay\":" + String(autoPlay ? "true" : "false") + ",";
     json += "\"fullAI\":true,";
     json += "\"pureRL\":true,";
+    json += "\"examMode\":" + String(rlAgent.isExamEpisode() ? "true" : "false") + ",";
     json += "\"timeLimit\":false,";
-    json += "\"goal5Balls\":" + String(activeBalls >= GAME_MAX_BALLS ? "true" : "false") + ",";
+    json += "\"goal3Balls\":" + String(activeBalls >= GAME_MAX_BALLS ? "true" : "false") + ",";
     json += "\"aiMode\":\"" + String(gameAIModeToString(aiMode)) + "\",";
     json += "\"buckets\":" + String(bucketsEnabled ? "true" : "false") + ",";
     json += "\"state\":\"" + String(gameStateToString(state)) + "\",";
@@ -2117,12 +2715,20 @@ public:
     json += "\"winStreak\":" + String(consecutiveWins) + ",";
     json += "\"speed\":" + String(levelSpeed, 2) + ",";
     json += "\"maxSpeed\":" + String(maxAchievedSpeed, 2) + ",";
-    json += "\"best5Spd\":" + String(best5BallSpeed, 2) + ",";
+    json += "\"best3Spd\":" + String(best3BallSpeed, 2) + ",";
     json += "\"fitness\":" + String(currentFitness, 1) + ",";
-    json += "\"gravity\":" + String(config.gravity, 1) + ",";
+    json += "\"gravity\":" + String(config.gravity, 2) + ",";
     json += "\"baseSpeed\":" + String(config.initVelX, 1) + ",";
     json += "\"initVy\":" + String(config.initVelY, 1) + ",";
     json += "\"wallDamp\":" + String(config.wallDamping, 3) + ",";
+    json += "\"paddleRest\":" + String(config.paddleRestitution, 2) + ",";
+    json += "\"ballRest\":" + String(config.ballRestitution, 2) + ",";
+    json += "\"paddleFric\":" + String(config.paddleFriction, 2) + ",";
+    json += "\"wallFric\":" + String(config.wallFriction, 2) + ",";
+    json += "\"paddleVx\":" + String(lastPaddleVelX, 1) + ",";
+    json += "\"ballVx\":" + String(balls[0].velocityX, 2) + ",";
+    json += "\"ballVy\":" + String(balls[0].velocityY, 2) + ",";
+    json += "\"ballOmega\":" + String(balls[0].omega, 1) + ",";
     json += "\"randVar\":" + String(config.randomVariation, 2) + ",";
     json += "\"spdPerHit\":" + String(config.speedScalePerHit, 3) + ",";
     json += "\"paddleSpeed\":" + String(config.paddleMoveSpeed, 1) + ",";
@@ -2145,6 +2751,15 @@ public:
     json += "\"aiWins\":" + String(rlAgent.wins) + ",";
     json += "\"totalCatches\":" + String(rlAgent.totalCatches) + ",";
     json += "\"winRate\":" + String(winPct) + ",";
+    int wr1B = (ballEp[0] > 0) ? (int)((ballWins[0] * 100ULL) / ballEp[0]) : 0;
+    int wr2B = (ballEp[1] > 0) ? (int)((ballWins[1] * 100ULL) / ballEp[1]) : 0;
+    int wr3B = (ballEp[2] > 0) ? (int)((ballWins[2] * 100ULL) / ballEp[2]) : 0;
+    json += "\"wr1B\":" + String(wr1B) + ",";
+    json += "\"wr2B\":" + String(wr2B) + ",";
+    json += "\"wr3B\":" + String(wr3B) + ",";
+    json += "\"ep1B\":" + String((unsigned long)ballEp[0]) + ",";
+    json += "\"ep2B\":" + String((unsigned long)ballEp[1]) + ",";
+    json += "\"ep3B\":" + String((unsigned long)ballEp[2]) + ",";
     json += "\"eps\":" + String(rlAgent.epsilon, 3) + ",";
     json += "\"knowledge\":" + String(rlAgent.getKnowledgePercent()) + ",";
     json += "\"coverage\":" + String(rlAgent.getCoveragePercent()) + ",";
@@ -2154,6 +2769,17 @@ public:
     json += "\"metaCov\":" + String(metaAgent.getCoveragePercent()) + ",";
     json += "\"metaAvgR\":" + String(metaAgent.avgReward, 1) + ",";
     json += "\"metaAct\":\"" + String(MetaQLearningAgent::actionName(lastMetaAction)) + "\",";
+    json += "\"spdEp\":" + String(speedAgent.decisions) + ",";
+    json += "\"spdEps\":" + String(speedAgent.epsilon, 3) + ",";
+    json += "\"spdCov\":" + String(speedAgent.getCoveragePercent()) + ",";
+    json += "\"spdAvgR\":" + String(speedAgent.avgReward, 1) + ",";
+    json += "\"spdAct\":\"" + String(SpeedQLearningAgent::actionName(lastSpeedAction)) + "\",";
+    json += "\"spdFastEp\":" + String(speedAgent.fastDecisions) + ",";
+    json += "\"spdFastEps\":" + String(speedAgent.fastEpsilon, 3) + ",";
+    json += "\"spdFastCov\":" + String(speedAgent.getFastCoveragePercent()) + ",";
+    json += "\"spdFastAvgR\":" + String(speedAgent.fastAvgReward, 2) + ",";
+    json += "\"spdFastAct\":\"" + String(SpeedQLearningAgent::fastActionName(lastSpeedFastAction)) + "\",";
+    json += "\"spdMs\":" + String((int)SPEED_DECISION_INTERVAL_MS) + ",";
     json += "\"stagnation\":" + String(episodesSinceWin) + ",";
     json += "\"trayTight\":" + String(getTrayTightnessPct()) + ",";
     json += "\"avgR\":" + String(rlAgent.avgReward, 1) + ",";
@@ -2186,12 +2812,12 @@ private:
   float    stagePlaySec      = 0.0f; // Telemetry only (NOT a limit!)
   uint32_t stageEpisodes     = 0;    // Telemetry only (NOT a limit!)
 
-  // Meta-AI control parameters (ALL freely tuned by the AI to reach 5 balls @ max speed!)
+  // Meta-AI control parameters (ALL freely tuned by the AI to reach 3 balls @ max speed!)
   unsigned long aiDecisionIntervalMs = RL_DECISION_INTERVAL_MS; // 12..80ms reaction cadence (Meta-RL tuned)
   float         aiReboundBlend       = 0.0f;                    // 0% predictive lookahead in pure RL
   float         aiSteeringAuthority  = 0.0f;                    // 0% predictive steering in pure RL
   float         maxAchievedSpeed     = 1.0f;                    // Record sustainable speed
-  float         best5BallSpeed       = 0.0f;                    // Record sustainable 5-ball speed
+  float         best3BallSpeed       = 0.0f;                    // Record sustainable 3-ball speed
   float         currentFitness       = 0.0f;
   float         bestFitness          = 0.0f;
   int           episodesAtConfig     = 0;
@@ -2199,16 +2825,29 @@ private:
   int           episodesSinceWin     = 0;
   int           recoverStep          = 0;
   float         lastWinSpeed         = 1.0f;
-  float         lastWinGravity       = 10.5f;
+  float         lastWinGravity       = 9.81f;
   float         lastWinInitVelX      = 4.2f;
   int           lastWinTrayW         = 3;
 
-  // Meta-RL decision window state (NO hardcoded curriculum!)
+  // Meta-RL decision window state (Agent 2: balls, tray width, gravity, arc, RL tune)
   int           metaWindowCount        = 0;
   int           metaWindowWins         = 0;
   float         metaWindowRatioSum     = 0.0f;
   int           lastMetaAction         = 0;
   float         lastInvalidMetaPenalty = 0.0f;
+  float         metaBallShare[GAME_MAX_BALLS] = {0.34f, 0.33f, 0.33f}; // EMA share for 1/2/3 balls
+  uint32_t      ballEp[GAME_MAX_BALLS]        = {0, 0, 0};             // Episodes played per ball count
+  uint32_t      ballWins[GAME_MAX_BALLS]      = {0, 0, 0};             // Wins per ball count
+
+  // Speed-RL decision window state (Agent 3: 20ms fast speed mult + 3-ep macro game/tray speed)
+  int           speedWindowCount        = 0;
+  int           speedWindowWins         = 0;
+  float         speedWindowRatioSum     = 0.0f;
+  int           lastSpeedAction         = 0;
+  int           lastSpeedFastAction     = 0;
+  float         lastSpeedFastPenalty    = 0.0f;
+  unsigned long lastSpeedDecisionMs     = 0;
+  float         lastInvalidSpeedPenalty = 0.0f;
 
   int getTrayTightnessPct() const {
     int minW = minBalancedTrayWidth(activeBalls);
@@ -2226,13 +2865,14 @@ private:
   float       recentRatios[RL_WINDOW_SIZE] = {0.0f};
   int         perfCount                    = 0;
   int         perfIndex                    = 0;
-  const char *aiDecision                   = "CLIMB->5B";
+  const char *aiDecision                   = "CLIMB->3B";
 
   int   currentRlAction     = 1;
   int   lastUrgentIdx       = 0;
   int   lastReboundBlendPct = 0;
-  int   upLeverStep         = 0; // Rotates speed / physics / tray / RL refinements at 5 balls
+  int   upLeverStep         = 0; // Rotates speed / physics / tray / RL refinements at 3 balls
   float currentTrayGear     = 1.0f; // Continuous AI tray speed multiplier
+  float lastPaddleVelX      = 0.0f; // Live paddle velocity (cols/sim-s) for telemetry
   float aiAimOffset         = 0.0f;
   float aiTargetX           = 6.5f;
 
@@ -2244,13 +2884,13 @@ private:
   }
 
   // Objective function driving the AI:
-  //   #1 priority: 5 balls balancing
+  //   #1 priority: 3 balls balancing
   //   #2 priority: MAXIMUM sustainable speed
   //   #3 priority: tight balanced tray & high catch reliability
   float computeObjectiveFitness(float winRate, float avgRatio) const {
     return (float)activeBalls * 120.0f
          + levelSpeed * 45.0f
-         + (config.gravity / 10.5f) * 8.0f
+         + (config.gravity / 9.81f) * 8.0f
          + avgRatio * 35.0f
          + winRate * 25.0f
          + (float)(GAME_WIDTH - config.paddleWidth) * 2.0f;
@@ -2302,22 +2942,34 @@ private:
 
     const float minX = 1.0f;
     const float maxX = (float)(config.arenaWidth - 2);
-    const float minY = 0.8f;
-    const float maxY = (float)config.paddleY - 2.2f; // Rows 0.8..4.8: fair reaction height
-    const float gScale = clampF(sqrtf(fmaxf(2.0f, config.gravity) / 10.5f), 0.50f, 2.50f);
+    const float minSepSq = (2.1f * config.ballRadius) * (2.1f * config.ballRadius);
 
     for (int i = 0; i < count; i++) {
+      // Stagger spawn height band & initial vertical velocity so balls arrive one after another
+      float bandMinY = 0.8f;
+      float bandMaxY = (float)config.paddleY - 2.2f;
+      float bandMinVy = -8.5f;
+      float bandMaxVy = 1.5f;
+      if (count == 2) {
+        if (i == 0) { bandMinY = 2.6f; bandMaxY = 4.6f; bandMinVy = -2.0f; bandMaxVy = 1.5f; }
+        else        { bandMinY = 0.8f; bandMaxY = 2.4f; bandMinVy = -8.0f; bandMaxVy = -3.5f; }
+      } else if (count >= 3) {
+        if (i == 0)      { bandMinY = 3.2f; bandMaxY = 4.6f; bandMinVy = -1.5f; bandMaxVy = 1.5f; }
+        else if (i == 1) { bandMinY = 1.8f; bandMaxY = 3.2f; bandMinVy = -5.5f; bandMaxVy = -2.5f; }
+        else             { bandMinY = 0.8f; bandMaxY = 2.0f; bandMinVy = -9.0f; bandMaxVy = -5.5f; }
+      }
+
       float startX = minX;
-      float startY = minY;
-      // Pick random (x, y); retry a few times to avoid spawning directly on top of another ball
-      for (int attempt = 0; attempt < 8; attempt++) {
+      float startY = bandMinY;
+      // Pick random (x, y) within this ball's staggered band; retry to avoid sphere overlap
+      for (int attempt = 0; attempt < 16; attempt++) {
         startX = minX + ((float)random(0, 1001) / 1000.0f) * (maxX - minX);
-        startY = minY + ((float)random(0, 1001) / 1000.0f) * (maxY - minY);
+        startY = bandMinY + ((float)random(0, 1001) / 1000.0f) * (bandMaxY - bandMinY);
         bool overlap = false;
         for (int j = 0; j < i; j++) {
           float dx = startX - arr[j].ballX;
           float dy = startY - arr[j].ballY;
-          if ((dx * dx + dy * dy) < 1.2f) { overlap = true; break; }
+          if ((dx * dx + dy * dy) < minSepSq) { overlap = true; break; }
         }
         if (!overlap) break;
       }
@@ -2325,14 +2977,11 @@ private:
       float dir = (random(0, 2) == 0) ? -1.0f : 1.0f;
       arr[i].reset(config, startX, startY, spdMult, dir);
 
-      // Randomize horizontal speed multiplier (0.80..1.20x) & vertical arc velocity
-      float vxMult = 0.80f + ((float)random(0, 401) / 1000.0f);
-      arr[i].velocityX *= vxMult;
-      float maxScaledVx = config.maxVelX * arr[i].speedScale;
-      arr[i].velocityX = clampF(arr[i].velocityX, -maxScaledVx, maxScaledVx);
-
-      float randVy = -11.0f + ((float)random(0, 1351) / 100.0f); // -11.0..+2.5 rows/s
-      arr[i].velocityY = randVy * arr[i].speedScale * gScale;
+      // Vary initial physical launch velocity only (zero scaling by gravity or speed mult!)
+      float vxMult = 0.75f + ((float)random(0, 501) / 1000.0f);
+      arr[i].velocityX = dir * config.initVelX * vxMult;
+      arr[i].velocityY = bandMinVy + ((float)random(0, 1001) / 1000.0f) * (bandMaxVy - bandMinVy);
+      arr[i].omega = 0.0f;
     }
   }
 
@@ -2340,18 +2989,25 @@ private:
     spawnBallsInto(balls, activeBalls, levelSpeed, paddle.getCenterX());
   }
 
-  // PURE observable urgency selector (ZERO physics simulation, ZERO landing-X prediction!)
-  // Falling balls have priority over rising balls; closer to paddle row (higher Y) comes first.
+  // Raw observable urgency selector (ZERO physics simulation, ZERO landing-X prediction!):
+  // Ranks falling balls by simple rough time-to-bottom (distY / vy), falling balls before rising.
   int selectUrgentBallRaw(const BallPhysics *arr, int count, float paddleCenterX) const {
     int bestIdx = 0;
     float bestRisk = 9999.0f;
+    const float contactY = (float)config.paddleY - 0.5f - config.ballRadius;
     for (int i = 0; i < count; i++) {
       if (!arr[i].active) continue;
-      float fallingBias = (arr[i].velocityY >= 0.0f) ? 0.0f : 12.0f;
-      float distY = (float)config.paddleY - arr[i].ballY;
+      float distY = contactY - arr[i].ballY;
       if (distY < 0.0f) distY = 0.0f;
       float tieX = fabsf(arr[i].ballX - paddleCenterX) * 0.04f;
-      float risk = fallingBias + distY + tieX;
+      float risk;
+      if (arr[i].velocityY > 0.2f) {
+        // Rough linear time left: distance / downward speed
+        risk = (distY / arr[i].velocityY) + tieX;
+      } else {
+        // Rising or hovering balls come after falling balls; prefer lower & slower-rising
+        risk = 10.0f + distY + (-arr[i].velocityY) * 0.25f + tieX;
+      }
       if (risk < bestRisk) {
         bestRisk = risk;
         bestIdx = i;
@@ -2431,22 +3087,155 @@ private:
     return r;
   }
 
-  // Pure RL action execution: moves LEFT / STAY / RIGHT smoothly with NO target-setpoint clamp
+  // Pure RL action execution: moves LEFT / STAY / RIGHT in uniform sim-time with Agent 3 speed mult
   void applyActionToPaddle(PaddleController &p, int action, float dt, float spdMult) {
-    float pSpeedScale = (spdMult > 1.0f) ? (1.0f + (spdMult - 1.0f) * 0.90f) : (0.90f + 0.10f * spdMult);
-    if (action == 0)      p.moveLeft(dt, config, pSpeedScale);
-    else if (action == 2) p.moveRight(dt, config, pSpeedScale);
+    float totalMult = spdMult * currentTrayGear;
+    if (action == 0)      p.moveLeft(dt, config, totalMult);
+    else if (action == 2) p.moveRight(dt, config, totalMult);
   }
 
-  // Non-hackable objective score for Meta-RL (rewards balls & speed ONLY when actually catching!)
+  // Non-hackable objective score for Agent 3 (Speed-RL):
+  // Rewards higher game speed gated strongly by actual win rate & catch ratio,
+  // while penalizing overkill tray speed in simulation-time units.
+  float computeSpeedFitness(float avgRatio, float winRate) const {
+    float perf = clampF(avgRatio, 0.0f, 1.0f);
+    float simTraySpd = config.paddleMoveSpeed * currentTrayGear;
+    float idealSimSpd = 22.0f + (float)(activeBalls - 1) * 5.0f;
+    float overRatio = fmaxf(0.0f, (simTraySpd - idealSimSpd * 1.25f) / idealSimSpd);
+    float overspeedPenalty = fminf(overRatio * 40.0f, 80.0f);
+    return (levelSpeed * 55.0f + (float)activeBalls * 25.0f) * perf * (0.45f + 0.55f * winRate)
+         + winRate * 160.0f
+         - overspeedPenalty;
+  }
+
+  // Execute Agent 3 macro action (game speed & base tray move speed, every 3 episodes)
+  float executeSpeedAction(int action) {
+    float penalty = 0.0f;
+
+    switch (action) {
+      case 0: // HOLD
+        break;
+      case 1: // GAME SPD+ (levelSpeed)
+        if (levelSpeed < config.maxSpeedScale - 0.01f) {
+          levelSpeed = clampF(levelSpeed * 1.10f, 0.50f, config.maxSpeedScale);
+        } else {
+          penalty = -1.0f;
+        }
+        break;
+      case 2: // GAME SPD- (levelSpeed)
+        if (levelSpeed > 0.55f) {
+          levelSpeed = clampF(levelSpeed * 0.90f, 0.50f, config.maxSpeedScale);
+        } else {
+          penalty = -1.0f;
+        }
+        break;
+      case 3: // TRAY SPD+ (config.paddleMoveSpeed, realistic servo cap 45 c/s)
+        if (config.paddleMoveSpeed < 44.5f) {
+          config.paddleMoveSpeed = clampF(config.paddleMoveSpeed * 1.10f + 0.4f, 6.0f, 45.0f);
+        } else {
+          penalty = -1.0f;
+        }
+        break;
+      case 4: // TRAY SPD- (config.paddleMoveSpeed)
+        if (config.paddleMoveSpeed > 6.5f) {
+          config.paddleMoveSpeed = clampF(config.paddleMoveSpeed * 0.90f, 6.0f, 45.0f);
+        } else {
+          penalty = -1.0f;
+        }
+        break;
+      default:
+        break;
+    }
+
+    lastSpeedAction = action;
+    aiDecision = SpeedQLearningAgent::actionName(action);
+    return penalty;
+  }
+
+  // Execute Agent 3 fast 20ms action (precise fine/coarse speed mult control, capped 0.35..2.80x)
+  float executeSpeedFastAction(int action) {
+    float penalty = 0.0f;
+    switch (action) {
+      case 0: // MULT HOLD
+        break;
+      case 1: // MULT -0.20 (coarse brake)
+        if (currentTrayGear > 0.36f) currentTrayGear = clampF(currentTrayGear - 0.20f, 0.35f, 2.80f);
+        else penalty = -0.5f;
+        break;
+      case 2: // MULT -0.05 (fine brake)
+        if (currentTrayGear > 0.36f) currentTrayGear = clampF(currentTrayGear - 0.05f, 0.35f, 2.80f);
+        else penalty = -0.5f;
+        break;
+      case 3: // MULT +0.05 (fine boost)
+        if (currentTrayGear < 2.79f) currentTrayGear = clampF(currentTrayGear + 0.05f, 0.35f, 2.80f);
+        else penalty = -0.5f;
+        break;
+      case 4: // MULT +0.20 (coarse boost)
+        if (currentTrayGear < 2.79f) currentTrayGear = clampF(currentTrayGear + 0.20f, 0.35f, 2.80f);
+        else penalty = -0.5f;
+        break;
+      default:
+        break;
+    }
+    lastSpeedFastAction = action;
+    return penalty;
+  }
+
+  // Agent 3 fast 20ms step reward: accelerate when far, brake smoothly when aligned
+  float computeSpeedMultReward(float oldAbsDx, float newAbsDx, float ballY, float vy) const {
+    float r = lastSpeedFastPenalty;
+    float urgBoost = (vy >= 0.0f && ballY >= 4.0f) ? 1.5f : 1.0f;
+    if (newAbsDx < oldAbsDx - 0.03f) {
+      r += 0.25f * urgBoost;
+    } else if (newAbsDx > oldAbsDx + 0.03f) {
+      r -= (currentTrayGear > 1.35f ? 0.40f : 0.25f) * urgBoost;
+    }
+
+    if (newAbsDx < 0.75f) {
+      // Aligned: reward steady/lower gear to prevent overshoot
+      r += (currentTrayGear <= 1.15f) ? 0.35f : -0.25f;
+    } else if (newAbsDx >= 2.5f && vy >= 0.0f) {
+      // Far from falling ball: reward responsive higher gear (not maxed out blindly)
+      r += (currentTrayGear >= 1.30f && currentTrayGear <= 2.40f) ? 0.25f : -0.15f;
+    }
+    return clampF(r, -2.0f, 2.0f);
+  }
+
+  // Run one 20ms Agent 3 fast decision cycle for precise speed mult control
+  void updateSpeedMult20ms(const BallPhysics &ub, float paddleCenterX) {
+    float curAbsDx = fabsf(ub.ballX - paddleCenterX);
+    int curState = speedAgent.encodeFastState(curAbsDx, ub.ballY, ub.velocityY, currentTrayGear, levelSpeed);
+
+    if (speedAgent.fastHasPrev) {
+      float reward = computeSpeedMultReward(speedAgent.fastPrevAbsDx, curAbsDx, ub.ballY, ub.velocityY);
+      speedAgent.learnFast(speedAgent.fastPrevState, speedAgent.fastPrevAction, reward, curState, false);
+    }
+
+    int act = speedAgent.chooseFastAction(curState);
+    lastSpeedFastPenalty = executeSpeedFastAction(act);
+
+    speedAgent.fastHasPrev    = true;
+    speedAgent.fastPrevState  = curState;
+    speedAgent.fastPrevAction = act;
+    speedAgent.fastPrevAbsDx  = curAbsDx;
+  }
+
+  // Balanced multi-ball fitness: targets ~20% 1-ball, ~30% 2-ball, ~50% 3-ball
+  // via rolling EMA share (prevents camping exclusively at 1, 2, or 3 balls!)
   float computeMetaFitness(float avgRatio, float winRate) const {
+    static const float kTargetShare[GAME_MAX_BALLS] = {0.20f, 0.30f, 0.50f};
+    int bIdx = (activeBalls >= 1 && activeBalls <= GAME_MAX_BALLS) ? (activeBalls - 1) : 0;
     float perf = clampF(avgRatio, 0.0f, 1.0f);
     float tightBonus = (float)getTrayTightnessPct() * 0.40f;
-    return ((float)activeBalls * 120.0f + levelSpeed * 60.0f + tightBonus) * perf
-         + winRate * 110.0f;
+    float winFactor = 0.70f + 0.30f * winRate;
+    float balanceBonus = clampF((kTargetShare[bIdx] - metaBallShare[bIdx]) * 650.0f, -260.0f, 260.0f);
+    return ((float)activeBalls * 145.0f + levelSpeed * 45.0f + tightBonus) * perf * winFactor
+         + winRate * 60.0f
+         + balanceBonus;
   }
 
-  // Execute a Meta-RL action (ONLY limits enforced: 1..5 balls & balanced tray width!)
+  // Execute a Meta-RL action (ONLY limits enforced: 1..3 balls & balanced tray width!)
+  // Speed, speed mult & tray move speed are owned by Agent 3 (SpeedQLearningAgent).
   // Returns negative penalty if the chosen action hits a hard limit.
   float executeMetaAction(int action) {
     float penalty = 0.0f;
@@ -2464,6 +3253,7 @@ private:
           ensureBalancedTray();
           targetCatches = 10 + activeBalls * 2;
           rlAgent.boostExploration(0.20f);
+          speedAgent.boostExploration(0.18f);
           saveForceNow = true;
         } else {
           penalty = -1.5f;
@@ -2474,88 +3264,64 @@ private:
           activeBalls--;
           ensureBalancedTray();
           targetCatches = 10 + activeBalls * 2;
+          speedAgent.boostExploration(0.15f);
         } else {
           penalty = -1.5f;
         }
         break;
-      case 3: // SPEED UP (no 2x cap!)
-        if (levelSpeed < config.maxSpeedScale - 0.01f) {
-          levelSpeed = clampF(levelSpeed * 1.10f, config.minSpeedScale, config.maxSpeedScale);
-        } else {
-          penalty = -1.0f;
-        }
-        break;
-      case 4: // SPEED DN
-        if (levelSpeed > 0.55f) {
-          levelSpeed = clampF(levelSpeed * 0.90f, 0.50f, config.maxSpeedScale);
-        } else {
-          penalty = -1.0f;
-        }
-        break;
-      case 5: // TRAY -1 (within balanced bounds)
+      case 3: // TRAY -1 (within balanced bounds)
         if (config.paddleWidth > minW) {
           setPaddleWidthSafe(config.paddleWidth - 1);
         } else {
           penalty = -1.5f;
         }
         break;
-      case 6: // TRAY +1 (within balanced bounds)
+      case 4: // TRAY +1 (within balanced bounds)
         if (config.paddleWidth < maxW) {
           setPaddleWidthSafe(config.paddleWidth + 1);
         } else {
           penalty = -1.5f;
         }
         break;
-      case 7: // GRAV UP
-        if (config.gravity < 36.0f) {
-          setGravitySafe(clampF(config.gravity * 1.10f, 4.0f, 38.0f));
+      case 5: // GRAV UP (stable Earth-like band 7.0..16.0 m/s^2)
+        if (config.gravity < 15.8f) {
+          setGravitySafe(clampF(config.gravity * 1.06f, 7.0f, 16.0f));
         } else {
           penalty = -1.0f;
         }
         break;
-      case 8: // GRAV DN
-        if (config.gravity > 5.5f) {
-          setGravitySafe(clampF(config.gravity * 0.90f, 5.0f, 38.0f));
+      case 6: // GRAV DN (stable Earth-like band 7.0..16.0 m/s^2)
+        if (config.gravity > 7.2f) {
+          setGravitySafe(clampF(config.gravity * 0.94f, 7.0f, 16.0f));
         } else {
           penalty = -1.0f;
         }
         break;
-      case 9: // TRAY SPD+
-        if (config.paddleMoveSpeed < 199.0f) {
-          config.paddleMoveSpeed = clampF(config.paddleMoveSpeed * 1.18f + 1.5f, 6.0f, 200.0f);
-        } else {
-          penalty = -1.0f;
-        }
+      case 7: // VX/ARC+ (bounded real launch velocity & realistic damped walls)
+        config.initVelX        = clampF(config.initVelX * 1.04f, 2.8f, 6.5f);
+        config.maxVelX         = clampF(config.initVelX * 2.15f, 6.0f, 14.0f);
+        config.initVelY        = clampF(config.initVelY - 0.25f, -11.0f, -5.5f);
+        config.minBounceVelY   = clampF(config.minBounceVelY + 0.20f, 6.0f, 12.0f);
+        config.maxBounceVelY   = clampF(config.maxBounceVelY + 0.20f, config.minBounceVelY + 0.5f, 14.0f);
+        config.wallDamping     = clampF(config.wallDamping + 0.002f, 0.92f, 0.995f);
         break;
-      case 10: // TRAY SPD-
-        if (config.paddleMoveSpeed > 7.0f) {
-          config.paddleMoveSpeed = clampF(config.paddleMoveSpeed * 0.88f, 6.0f, 200.0f);
-        } else {
-          penalty = -1.0f;
-        }
+      case 8: // VX/ARC-
+        config.initVelX        = clampF(config.initVelX * 0.96f, 2.8f, 6.5f);
+        config.maxVelX         = clampF(config.initVelX * 2.15f, 6.0f, 14.0f);
+        config.initVelY        = clampF(config.initVelY + 0.25f, -11.0f, -5.5f);
+        config.minBounceVelY   = clampF(config.minBounceVelY - 0.20f, 6.0f, 12.0f);
+        config.maxBounceVelY   = clampF(config.maxBounceVelY - 0.20f, config.minBounceVelY + 0.5f, 14.0f);
+        config.wallDamping     = clampF(config.wallDamping - 0.002f, 0.92f, 0.995f);
         break;
-      case 11: // VX/ARC+
-        config.initVelX        = clampF(config.initVelX * 1.05f, 2.2f, 10.0f);
-        config.maxVelX         = clampF(config.initVelX * 2.15f, 5.0f, 22.0f);
-        config.minBounceVelY   = clampF(config.minBounceVelY + 0.25f, 8.0f, 16.0f);
-        config.maxBounceVelY   = clampF(config.maxBounceVelY + 0.25f, config.minBounceVelY + 0.5f, 18.0f);
-        config.wallDamping     = clampF(config.wallDamping + 0.003f, 0.88f, 1.00f);
-        config.randomVariation = clampF(config.randomVariation * 0.88f, 0.05f, 0.65f);
-        break;
-      case 12: // VX/ARC-
-        config.initVelX         = clampF(config.initVelX * 0.94f, 2.2f, 10.0f);
-        config.maxVelX          = clampF(config.initVelX * 2.15f, 5.0f, 22.0f);
-        config.speedScalePerHit = clampF(config.speedScalePerHit * 0.85f, 0.003f, 0.06f);
-        config.minBounceVelY    = clampF(config.minBounceVelY - 0.25f, 8.0f, 16.0f);
-        config.maxBounceVelY    = clampF(config.maxBounceVelY - 0.25f, config.minBounceVelY + 0.5f, 18.0f);
-        break;
-      case 13: // RL TUNE (Agent 1 cadence, alpha, gamma, epsilon)
+      case 9: // RL TUNE (gentle refinement; no random jitter once converged!)
         if (aiDecisionIntervalMs > 12UL) {
           aiDecisionIntervalMs = (aiDecisionIntervalMs > 16UL) ? (aiDecisionIntervalMs - 4UL) : 12UL;
         }
-        rlAgent.alpha = clampF(0.08f + ((float)random(0, 14) / 100.0f), 0.05f, 0.30f);
-        rlAgent.gamma = clampF(0.90f + ((float)random(0, 10) / 100.0f), 0.88f, 0.99f);
-        rlAgent.boostExploration(0.14f);
+        rlAgent.alpha = clampF(rlAgent.alpha + ((episodesSinceWin >= 15) ? 0.01f : -0.005f), 0.08f, 0.18f);
+        rlAgent.gamma = clampF(rlAgent.gamma, 0.93f, 0.97f);
+        if (rlAgent.getCoveragePercent() < 95 || episodesSinceWin >= 15) {
+          rlAgent.boostExploration(0.06f);
+        }
         break;
       default:
         break;
@@ -2566,7 +3332,7 @@ private:
     return penalty;
   }
 
-  // 100% PURE DUAL Q-LEARNING EPISODE HOOK (NO hardcoded if/else curriculum, NO time limits!)
+  // 100% PURE TRI-AGENT Q-LEARNING EPISODE HOOK (Agent 1 play, Agent 2 arena, Agent 3 speed)
   void onEpisodeFinished(bool won, int epScore) {
     rlAgent.finishEpisode(won);
     stageEpisodes++;
@@ -2583,9 +3349,17 @@ private:
     perfIndex = (perfIndex + 1) % RL_WINDOW_SIZE;
     if (perfCount < RL_WINDOW_SIZE) perfCount++;
 
+    int statBIdx = (activeBalls >= 1 && activeBalls <= GAME_MAX_BALLS) ? (activeBalls - 1) : 0;
+    ballEp[statBIdx]++;
+    if (won) ballWins[statBIdx]++;
+
     metaWindowCount++;
     if (won) metaWindowWins++;
     metaWindowRatioSum += ratio;
+
+    speedWindowCount++;
+    if (won) speedWindowWins++;
+    speedWindowRatioSum += ratio;
 
     if (won) {
       consecutiveWins++;
@@ -2596,8 +3370,8 @@ private:
       lastWinInitVelX = config.initVelX;
       lastWinTrayW    = config.paddleWidth;
       if (levelSpeed > maxAchievedSpeed) maxAchievedSpeed = levelSpeed;
-      if (activeBalls == GAME_MAX_BALLS && levelSpeed > best5BallSpeed) {
-        best5BallSpeed = levelSpeed;
+      if (activeBalls == GAME_MAX_BALLS && levelSpeed > best3BallSpeed) {
+        best3BallSpeed = levelSpeed;
         saveForceNow = true;
       }
     } else {
@@ -2606,47 +3380,79 @@ private:
       episodesSinceWin++;
     }
 
-    // Every META_WINDOW_EPS episodes, Agent 2 (Meta-RL Q-table) learns from reward & chooses next action!
-    if (metaWindowCount < META_WINDOW_EPS) return;
+    // Every SPEED_WINDOW_EPS episodes, Agent 3 (Speed-RL) learns & adjusts game speed, speed mult & tray speed
+    if (speedWindowCount >= SPEED_WINDOW_EPS) {
+      float spWinRate  = (float)speedWindowWins / (float)speedWindowCount;
+      float spAvgRatio = speedWindowRatioSum / (float)speedWindowCount;
+      speedWindowCount    = 0;
+      speedWindowWins     = 0;
+      speedWindowRatioSum = 0.0f;
 
-    float winRate  = (float)metaWindowWins / (float)metaWindowCount;
-    float avgRatio = metaWindowRatioSum / (float)metaWindowCount;
-    metaWindowCount    = 0;
-    metaWindowWins     = 0;
-    metaWindowRatioSum = 0.0f;
+      float spFitness = computeSpeedFitness(spAvgRatio, spWinRate);
+      int curSpeedState = speedAgent.encodeState(levelSpeed, currentTrayGear, spAvgRatio, spWinRate, config.paddleMoveSpeed);
+      if (speedAgent.hasPrev) {
+        float spDelta = spFitness - speedAgent.prevFitness;
+        float spReward = spDelta * 0.14f + spFitness * 0.015f + lastInvalidSpeedPenalty;
+        spReward = clampF(spReward, -30.0f, 30.0f);
+        speedAgent.learn(speedAgent.prevState, speedAgent.prevAction, spReward, curSpeedState);
+      }
 
-    float curFitness = computeMetaFitness(avgRatio, winRate);
-    currentFitness = curFitness;
-    if (curFitness > bestFitness) bestFitness = curFitness;
+      int spAction = speedAgent.chooseAction(curSpeedState);
+      lastInvalidSpeedPenalty = executeSpeedAction(spAction);
 
-    int curMetaState = metaAgent.encodeState(activeBalls, avgRatio, winRate, levelSpeed);
-    if (metaAgent.hasPrev) {
-      float delta = curFitness - metaAgent.prevFitness;
-      float reward = delta * 0.12f + curFitness * 0.015f + lastInvalidMetaPenalty;
-      reward = clampF(reward, -30.0f, 30.0f);
-      metaAgent.learn(metaAgent.prevState, metaAgent.prevAction, reward, curMetaState);
+      speedAgent.hasPrev     = true;
+      speedAgent.prevState   = curSpeedState;
+      speedAgent.prevAction  = spAction;
+      speedAgent.prevFitness = spFitness;
     }
 
-    int action = metaAgent.chooseAction(curMetaState);
-    lastInvalidMetaPenalty = executeMetaAction(action);
-    level++;
+    // Every META_WINDOW_EPS episodes, Agent 2 (Meta-RL Q-table) learns from reward & chooses next arena action
+    if (metaWindowCount >= META_WINDOW_EPS) {
+      float winRate  = (float)metaWindowWins / (float)metaWindowCount;
+      float avgRatio = metaWindowRatioSum / (float)metaWindowCount;
+      metaWindowCount    = 0;
+      metaWindowWins     = 0;
+      metaWindowRatioSum = 0.0f;
 
-    metaAgent.hasPrev     = true;
-    metaAgent.prevState   = curMetaState;
-    metaAgent.prevAction  = action;
-    metaAgent.prevFitness = curFitness;
+      float curFitness = computeMetaFitness(avgRatio, winRate);
+      currentFitness = curFitness;
+      if (curFitness > bestFitness) bestFitness = curFitness;
+
+      // Update rolling share across 1 / 2 / 3 balls so Agent 2 rotates smoothly
+      int curBIdx = (activeBalls >= 1 && activeBalls <= GAME_MAX_BALLS) ? (activeBalls - 1) : 0;
+      for (int i = 0; i < GAME_MAX_BALLS; i++) {
+        metaBallShare[i] = metaBallShare[i] * 0.96f + ((i == curBIdx) ? 0.04f : 0.0f);
+      }
+
+      int curMetaState = metaAgent.encodeState(activeBalls, avgRatio, winRate, levelSpeed);
+      if (metaAgent.hasPrev) {
+        float delta = curFitness - metaAgent.prevFitness;
+        float reward = delta * 0.12f + curFitness * 0.015f + lastInvalidMetaPenalty;
+        reward = clampF(reward, -30.0f, 30.0f);
+        metaAgent.learn(metaAgent.prevState, metaAgent.prevAction, reward, curMetaState);
+      }
+
+      int action = metaAgent.chooseAction(curMetaState);
+      lastInvalidMetaPenalty = executeMetaAction(action);
+      level++;
+
+      metaAgent.hasPrev     = true;
+      metaAgent.prevState   = curMetaState;
+      metaAgent.prevAction  = action;
+      metaAgent.prevFitness = curFitness;
+    }
   }
 
   // 100% PURE TABULAR Q-LEARNING PADDLE CONTROL:
   //   - Sees ONLY raw observable (ballX, ballY, vx, vy) of urgent ball
   //   - ZERO predictLandingX(), ZERO computeMultiBallFocusX()
-  //   - ZERO moveToward(), ZERO tray gear, ZERO steering authority blend!
+  //   - ZERO moveToward(), ZERO steering authority blend!
+  //   - Speed mult (currentTrayGear) is controlled by Agent 3 (SpeedQLearningAgent)
   void updatePaddleRL(float dt, unsigned long nowMs) {
     int urgentIdx = selectUrgentBallRaw(balls, activeBalls, paddle.getCenterX());
     lastUrgentIdx = urgentIdx;
     const BallPhysics &ub = balls[urgentIdx];
     lastReboundBlendPct = 0; // Honest 0% predictive lookahead!
-    currentTrayGear = 1.0f;
 
     if (lastDecisionMs == 0 || (nowMs - lastDecisionMs >= aiDecisionIntervalMs)) {
       lastDecisionMs = nowMs;
@@ -2661,11 +3467,16 @@ private:
         rlAgent.learn(rlAgent.prevState, rlAgent.prevAction, reward, curState, false);
       }
 
-      currentRlAction = rlAgent.chooseAction(curState, relDx);
+      currentRlAction = rlAgent.chooseAction(curState, relDx, rlAgent.isExamEpisode());
       rlAgent.hasPrev = true;
       rlAgent.prevState = curState;
       rlAgent.prevAction = currentRlAction;
       rlAgent.prevAbsDx = curAbsDx;
+    }
+
+    if (lastSpeedDecisionMs == 0 || (nowMs - lastSpeedDecisionMs >= SPEED_DECISION_INTERVAL_MS)) {
+      lastSpeedDecisionMs = nowMs;
+      updateSpeedMult20ms(ub, paddle.getCenterX());
     }
 
     applyActionToPaddle(paddle, currentRlAction, dt, levelSpeed);
