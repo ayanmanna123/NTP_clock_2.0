@@ -282,26 +282,18 @@ void fillAll()
   for (int i = 0; i < NUM_MAX*8; i++) scr[i] = 0xFF;
 }
 
-void fillLamp(int coveragePct)
+// Periodically re-assert MAX7219 control registers to self-heal after SPI/power glitches
+inline void restoreMAX7219Registers(int intensity, bool powerOn)
 {
-  if (coveragePct <= 0) {
-    clr();
-    return;
+  sendCmdAll(CMD_DISPLAYTEST, 0);
+  sendCmdAll(CMD_SCANLIMIT, 7);
+  sendCmdAll(CMD_DECODEMODE, 0);
+  if (powerOn) {
+    if (intensity < 0) intensity = 0;
+    if (intensity > 15) intensity = 15;
+    sendCmdAll(CMD_INTENSITY, (byte)intensity);
   }
-  if (coveragePct >= 100) {
-    fillAll();
-    return;
-  }
-  int totalCols = NUM_MAX * 8;
-  int activeCols = (totalCols * coveragePct + 50) / 100;
-  if (activeCols < 1) activeCols = 1;
-  if (activeCols > totalCols) activeCols = totalCols;
-  int startCol = (totalCols - activeCols) / 2;
-  int endCol = startCol + activeCols;
-
-  for (int i = 0; i < totalCols; i++) {
-    scr[i] = (i >= startCol && i < endCol) ? 0xFF : 0x00;
-  }
+  sendCmdAll(CMD_SHUTDOWN, powerOn ? 1 : 0);
 }
 
 void scrollLeft()

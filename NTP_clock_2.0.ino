@@ -7,7 +7,6 @@
 #include <EEPROM.h>
 #include <SPI.h>
 #include <WiFi.h>
-#include <WiFiUdp.h>
 #include <WebServer.h>
 #include <time.h>
 #include <esp_sleep.h>
@@ -19,13 +18,6 @@
 #endif
 
 WebServer server(80);
-WiFiUDP chimeUdp;
-
-#define CHIME_UDP_PORT 4210
-#define CHIME_INTERVAL_MINUTES 60 // 1 = every minute (test mode), 60 = every hour
-bool hourlyChimeEnabled = true;
-int lastChimeSlot = -1;
-bool deepSleepWakeChimePending = false;
 
 bool show12HourClock = true;
 bool show24HourClock = true;
@@ -38,12 +30,8 @@ int manualBrightness = 1; // Default DAY_INTENSITY
 bool showCustomText = false;
 String customText = "";
 bool displayPower = true;
-
-// Flashlight / Lamp State (Completely separate from clock brightness)
-bool lampActive = false;
-int lampBrightness = 15; // Independent brightness for Flashlight / Lamp only
-int lampCoverage = 100;  // Percentage of matrix LEDs to illuminate (10% to 100%)
-int lastDisplayIntensity = -1; // Tracks regular clock display intensity
+bool displayNightOff = false;   // True during 3 AM–7 AM auto-off window (when autoBrightness is ON)
+int lastDisplayIntensity = -1;  // Tracks regular clock display intensity
 
 // Deep Sleep State & Config
 bool enableDeepSleep = true;
@@ -128,9 +116,6 @@ bool hasDateData() {
 #define ADDR_DEEP_SLEEP_EN 95
 #define ADDR_DEEP_SLEEP_ST 96
 #define ADDR_DEEP_SLEEP_END 100
-#define ADDR_LAMP_BRIGHT 104
-#define ADDR_LAMP_COVERAGE 108
-#define ADDR_HOURLY_CHIME 112
 #define ADDR_SHOW_BUCKETS 116
 #define ADDR_GAME_HIGHSCORE 120
 
@@ -279,7 +264,6 @@ const char *password = "kolkata2003"; // Password on network
 
 // =======================================================================
 
-void checkHourlyChime(); // forward declaration
 void setGameModeActive(bool enable, bool persist = true); // forward declaration
 void showGameClockPanels(); // forward declaration
 
@@ -287,7 +271,6 @@ void smartDelay(unsigned long ms) {
   unsigned long start = millis();
   while (millis() - start < ms) {
     server.handleClient();
-    checkHourlyChime();
     yield();
   }
 }
@@ -574,36 +557,6 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
     .sw-btn:active {
       transform: translateY(0);
     }
-    .lamp-btn {
-      width: 140px;
-      height: 140px;
-      border-radius: 50%;
-      border: 3px solid rgba(255, 255, 255, 0.15);
-      background: radial-gradient(circle, rgba(255,255,255,0.08) 0%, rgba(0,0,0,0.3) 100%);
-      color: #94a3b8;
-      cursor: pointer;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-      box-shadow: 0 8px 25px rgba(0,0,0,0.4);
-    }
-    .lamp-btn:hover {
-      transform: scale(1.05);
-      border-color: rgba(255, 255, 255, 0.3);
-    }
-    .lamp-btn.active {
-      background: radial-gradient(circle, #fef08a 0%, #eab308 60%, #ca8a04 100%);
-      color: #713f12;
-      border-color: #fde047;
-      box-shadow: 0 0 40px rgba(250, 204, 21, 0.6), 0 0 70px rgba(234, 179, 8, 0.3);
-      animation: lampPulse 2.5s infinite alternate ease-in-out;
-    }
-    @keyframes lampPulse {
-      0% { box-shadow: 0 0 30px rgba(250, 204, 21, 0.5), 0 0 50px rgba(234, 179, 8, 0.2); }
-      100% { box-shadow: 0 0 55px rgba(250, 204, 21, 0.8), 0 0 90px rgba(234, 179, 8, 0.4); }
-    }
     .quick-btn {
       padding: 9px 12px;
       background: rgba(255, 255, 255, 0.06);
@@ -791,49 +744,6 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
       </div>
 
       <div class='card'>
-        <h2>Flashlight / Lamp</h2>
-        <div style='display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 10px 0 16px 0;'>
-          <button type='button' id='lamp-power-btn' class='lamp-btn %LAMP_BTN_CLASS%' onclick='toggleLamp()'>
-            <span id='lamp-status' style='font-size: 1.4rem; font-weight: 800; letter-spacing: 1px; display: block;'>%LAMP_STATUS%</span>
-            <span id='lamp-btn-text' style='font-weight: 600; font-size: 0.95rem; margin-top: 5px; display: block;'>%LAMP_BTN_TEXT%</span>
-          </button>
-        </div>
-
-        <div class='form-group' style='flex-direction: column; align-items: flex-start; gap: 8px;'>
-          <div class='range-container' style='width: 100%;'>
-            <div class='range-label'>
-              <span>LED Coverage (Area)</span>
-              <span><span id='lamp-coverage-val'>%LAMP_COVERAGE%</span>%</span>
-            </div>
-            <input type='range' id='lamp-cov-slider' min='10' max='100' step='5' value='%LAMP_COVERAGE%' oninput='setLampCoverage(this.value)'>
-          </div>
-        </div>
-
-        <div style='display: flex; gap: 8px; margin-bottom: 15px;'>
-          <button type='button' class='quick-btn' style='flex: 1;' onclick='setLampCoverage(25)'>25%</button>
-          <button type='button' class='quick-btn' style='flex: 1;' onclick='setLampCoverage(50)'>50%</button>
-          <button type='button' class='quick-btn' style='flex: 1;' onclick='setLampCoverage(75)'>75%</button>
-          <button type='button' class='quick-btn' style='flex: 1;' onclick='setLampCoverage(100)'>100%</button>
-        </div>
-
-        <div class='form-group' style='flex-direction: column; align-items: flex-start; gap: 8px;'>
-          <div class='range-container' style='width: 100%;'>
-            <div class='range-label'>
-              <span>Flashlight / Lamp Brightness</span>
-              <span id='lamp-brightness-val'>%LAMP_BRIGHTNESS%</span>
-            </div>
-            <input type='range' id='lamp-slider' min='0' max='15' value='%LAMP_BRIGHTNESS%' oninput='setLampBrightness(this.value)'>
-          </div>
-        </div>
-
-        <div style='display: flex; gap: 8px; margin-top: 5px;'>
-          <button type='button' class='quick-btn' style='flex: 1;' onclick='setLampBrightness(1)'>Soft (1)</button>
-          <button type='button' class='quick-btn' style='flex: 1;' onclick='setLampBrightness(7)'>Warm (7)</button>
-          <button type='button' class='quick-btn' style='flex: 1;' onclick='setLampBrightness(15)'>Max (15)</button>
-        </div>
-      </div>
-
-      <div class='card'>
         <h2>Ball Balancing Game</h2>
         <div class='form-group' style='margin-bottom: 12px;'>
           <label for='game-mode-toggle'>
@@ -846,13 +756,9 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
           </label>
         </div>
 
-        <div class='form-group' style='margin-bottom: 12px;'>
-          <label style='flex: none; padding-right: 10px;'>AI Mode</label>
-          <div style='display: flex; gap: 6px; flex: 1;'>
-            <button type='button' id='ai-mode-rl' class='quick-btn' style='flex: 1; padding: 7px 6px; font-size: 0.8rem;' onclick='setAIMode("rl")'>RL Train</button>
-            <button type='button' id='ai-mode-smart' class='quick-btn' style='flex: 1; padding: 7px 6px; font-size: 0.8rem;' onclick='setAIMode("smart")'>Smart AI</button>
-            <button type='button' id='ai-mode-manual' class='quick-btn' style='flex: 1; padding: 7px 6px; font-size: 0.8rem;' onclick='setAIMode("manual")'>Manual</button>
-          </div>
+        <div style='font-size: 0.78rem; color: var(--text-sub); margin-bottom: 10px; display: flex; justify-content: space-between;'>
+          <span>Mode: <b style='color:#00f2fe;'>Pure Tri-Agent RL</b></span>
+          <span id='game-ctrl-hint'>Tri-Agent RL active</span>
         </div>
 
         <div style='display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 10px; text-align: center;'>
@@ -898,22 +804,7 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
           <button type='button' id='game-resetai-btn' class='quick-btn' style='flex: 1; padding: 10px; border-color: rgba(239,68,68,0.45); color: #fca5a5; font-weight: 600;' onclick='resetRL()'>↺ Learn From 0</button>
         </div>
 
-        <button type='button' id='game-start-btn' class='btn' style='margin-bottom: 14px;' onclick='gameStart()'>Start Game</button>
-
-        <div style='display: flex; gap: 12px; margin-bottom: 14px;'>
-          <button type='button' id='game-btn-left' class='quick-btn' style='flex: 1; padding: 14px; font-size: 1.05rem; font-weight: 700; touch-action: none; user-select: none;'
-            onpointerdown='gameHold("left", true)' onpointerup='gameHold("left", false)' onpointercancel='gameHold("left", false)' onpointerleave='gameHold("left", false)'>◄ Left</button>
-          <button type='button' id='game-btn-right' class='quick-btn' style='flex: 1; padding: 14px; font-size: 1.05rem; font-weight: 700; touch-action: none; user-select: none;'
-            onpointerdown='gameHold("right", true)' onpointerup='gameHold("right", false)' onpointercancel='gameHold("right", false)' onpointerleave='gameHold("right", false)'>Right ►</button>
-        </div>
-
-        <div class='range-container' style='margin-top: 0; margin-bottom: 10px;'>
-          <div class='range-label'>
-            <span>Paddle Position (Drag)</span>
-            <span id='game-ctrl-hint' style='font-size: 0.78rem;'>ESP32 AI active</span>
-          </div>
-          <input type='range' id='game-paddle-slider' min='0' max='100' value='50' oninput='gameSlider(this.value)'>
-        </div>
+        <button type='button' id='game-start-btn' class='btn' style='margin-bottom: 14px;' onclick='gameStart()'>Start / Restart Round</button>
 
         <details open style='margin-top: 8px; font-size: 0.78rem; color: var(--text-sub);'>
           <summary style='cursor: pointer; color: #00f2fe; font-weight: 700; margin-bottom: 6px;'>Tri-Agent &amp; Real-World Physics Monitor</summary>
@@ -1132,22 +1023,6 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
 
           <div style='height: 1px; background: rgba(255,255,255,0.08); margin: 20px 0;'></div>
 
-          <div class='form-group' style='flex-direction: column; align-items: flex-start; gap: 10px;'>
-            <div style='display: flex; align-items: center; justify-content: space-between; width: 100%;'>
-              <div>
-                <span style='font-size: 1.05rem; display: block;'>Hourly PC Broadcast Chime</span>
-                <span style='font-size: 0.85rem; color: var(--text-sub);'>Sends a local Wi-Fi UDP notification &amp; beep to PCs every hour (port 4210)</span>
-              </div>
-              <label class='switch-container'>
-                <input type='checkbox' id='hourly_chime' name='hourly_chime' value='1' %HOURLY_CHIME_CHECKED%>
-                <span class='slider'></span>
-              </label>
-            </div>
-            <button type='button' class='quick-btn' onclick='testChime()'>Test PC Chime Now</button>
-          </div>
-
-          <div style='height: 1px; background: rgba(255,255,255,0.08); margin: 20px 0;'></div>
-
           <div>
             <span style='font-size: 1.05rem; display: block; margin-bottom: 4px;'>Immediate Deep Sleep</span>
             <span style='font-size: 0.85rem; color: var(--text-sub); display: block; margin-bottom: 12px;'>Instantly power down the ESP32 for a set duration</span>
@@ -1215,11 +1090,6 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
             clearInterval(swInterval);
             swInterval = null;
           }
-
-          fetch('/lamp/status')
-            .then(r => r.json())
-            .then(lampData => updateLampUI(lampData))
-            .catch(() => {});
         });
     }
 
@@ -1250,79 +1120,15 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
       }
     }
 
-    function testChime() {
-      fetch('/chime/test')
-        .then(r => r.json())
-        .then(data => {
-          if (!data.ok) alert('Chime broadcast failed');
-        })
-        .catch(() => alert('Could not reach clock'));
-    }
-
     function testBucket(action, side) {
       fetch('/buckets?action=' + action + '&side=' + side)
         .then(r => r.json())
         .catch(() => alert('Could not reach clock'));
     }
 
-    function toggleLamp() {
-      fetch('/lamp?toggle=1')
-        .then(r => r.json())
-        .then(data => updateLampUI(data));
-    }
-
-    function setLampCoverage(val) {
-      val = parseInt(val);
-      document.getElementById('lamp-coverage-val').innerText = val;
-      document.getElementById('lamp-cov-slider').value = val;
-      fetch('/lamp?coverage=' + val)
-        .then(r => r.json())
-        .then(data => updateLampUI(data));
-    }
-
-    function setLampBrightness(val) {
-      val = parseInt(val);
-      document.getElementById('lamp-brightness-val').innerText = val;
-      document.getElementById('lamp-slider').value = val;
-      fetch('/lamp?brightness=' + val)
-        .then(r => r.json())
-        .then(data => updateLampUI(data));
-    }
-
-    function updateLampUI(data) {
-      const btn = document.getElementById('lamp-power-btn');
-      const txt = document.getElementById('lamp-btn-text');
-      const status = document.getElementById('lamp-status');
-      const slider = document.getElementById('lamp-slider');
-      const valText = document.getElementById('lamp-brightness-val');
-      const covSlider = document.getElementById('lamp-cov-slider');
-      const covValText = document.getElementById('lamp-coverage-val');
-      if (!btn) return;
-      if (data.active) {
-        btn.classList.add('active');
-        txt.innerText = 'Turn Lamp OFF';
-        if (status) status.innerText = 'ON';
-      } else {
-        btn.classList.remove('active');
-        txt.innerText = 'Turn Lamp ON';
-        if (status) status.innerText = 'OFF';
-      }
-      slider.value = data.brightness;
-      valText.innerText = data.brightness;
-      if (covSlider && data.coverage) {
-        covSlider.value = data.coverage;
-        covValText.innerText = data.coverage;
-      }
-    }
-
     let gameEnabled = false;
-    let gameAutoPlay = true;
-    let gameAIMode = 'rl';
     let gamePollTimer = null;
     let gamePollInFlight = false;
-    let holdKeepTimer = null;
-    let activeHoldDir = null;
-    let lastSliderSend = 0;
 
     function formatStageTime(sec) {
       sec = Math.max(0, Math.floor(sec || 0));
@@ -1342,38 +1148,15 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
     function updateGameUI(data) {
       if (!data) return;
       gameEnabled = !!data.enabled;
-      if (typeof data.autoPlay === 'boolean') gameAutoPlay = data.autoPlay;
-      if (typeof data.aiMode === 'string') gameAIMode = data.aiMode;
       const modeToggle = document.getElementById('game-mode-toggle');
       if (modeToggle) modeToggle.checked = gameEnabled;
 
-      ['rl', 'smart', 'manual'].forEach(m => {
-        const el = document.getElementById('ai-mode-' + m);
-        if (!el) return;
-        const active = (gameAIMode === m);
-        el.style.background = active ? 'linear-gradient(135deg, #00f2fe 0%, #4facfe 100%)' : 'rgba(255,255,255,0.06)';
-        el.style.color = active ? '#08090c' : '#f3f4f6';
-        el.style.fontWeight = active ? '700' : '500';
-        el.style.borderColor = active ? '#00f2fe' : 'rgba(255,255,255,0.12)';
-      });
-
-      const btnL = document.getElementById('game-btn-left');
-      const btnR = document.getElementById('game-btn-right');
-      const psEl = document.getElementById('game-paddle-slider');
       const hint = document.getElementById('game-ctrl-hint');
-      const manualOn = gameEnabled && (gameAIMode === 'manual');
-      if (btnL) { btnL.disabled = !manualOn; btnL.style.opacity = manualOn ? '1' : '0.45'; }
-      if (btnR) { btnR.disabled = !manualOn; btnR.style.opacity = manualOn ? '1' : '0.45'; }
-      if (psEl) psEl.disabled = !manualOn;
       if (hint) {
-        if (gameAIMode === 'rl') {
-          const tw = data.paddleW ? (' · Tray:' + data.paddleW + 'px') : '';
-          const a2 = data.metaAct ? (' · A2:' + data.metaAct) : '';
-          const a3 = data.spdAct ? (' · A3:' + data.spdAct) : '';
-          hint.innerText = 'Tri-Agent RL' + tw + a2 + a3;
-        }
-        else if (gameAIMode === 'smart') hint.innerText = 'Smart predictive AI active';
-        else hint.innerText = 'Keys: ◄/► or A/D, Space = Start';
+        const tw = data.paddleW ? ('Tray:' + data.paddleW + 'px') : '';
+        const a2 = data.metaAct ? (' · A2:' + data.metaAct) : '';
+        const a3 = data.spdAct ? (' · A3:' + data.spdAct) : '';
+        hint.innerText = (tw + a2 + a3) || 'Tri-Agent RL active';
       }
 
       const bucketToggle = document.getElementById('show_buckets');
@@ -1520,11 +1303,6 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
         if (ts && document.activeElement !== ts) { ts.value = data.paddleSpeed; tv.innerText = data.paddleSpeed.toFixed(1); }
       }
 
-      if (typeof data.paddle === 'number') {
-        const ps = document.getElementById('game-paddle-slider');
-        if (ps && document.activeElement !== ps) ps.value = data.paddle;
-      }
-
       if (gameEnabled && !gamePollTimer) {
         gamePollTimer = setInterval(pollGameStatus, 350);
       } else if (!gameEnabled && gamePollTimer) {
@@ -1534,7 +1312,7 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
     }
 
     function pollGameStatus() {
-      if (gamePollInFlight || activeHoldDir) return;
+      if (gamePollInFlight) return;
       gamePollInFlight = true;
       fetch('/game/status')
         .then(r => r.json())
@@ -1548,13 +1326,6 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
         .then(r => r.json())
         .then(data => updateGameUI(data))
         .catch(() => alert('Could not reach clock'));
-    }
-
-    function setAIMode(mode) {
-      fetch('/game?aimode=' + encodeURIComponent(mode))
-        .then(r => r.json())
-        .then(data => updateGameUI(data))
-        .catch(() => {});
     }
 
     function trainRL(eps) {
@@ -1575,50 +1346,12 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
         .catch(() => {});
     }
 
-    function toggleAutoPlay(enable) {
-      setAIMode(enable ? 'rl' : 'manual');
-    }
-
     function gameStart() {
       if (!gameEnabled) return;
       fetch('/game?action=start')
         .then(r => r.json())
         .then(data => updateGameUI(data))
         .catch(() => {});
-    }
-
-    function gameHold(dir, isDown) {
-      if (!gameEnabled || gameAutoPlay) return;
-      if (isDown) {
-        if (activeHoldDir === dir) return;
-        activeHoldDir = dir;
-        fetch('/game/control?dir=' + dir + '&hold=1&step=' + dir).catch(() => {});
-        if (holdKeepTimer) clearInterval(holdKeepTimer);
-        holdKeepTimer = setInterval(() => {
-          if (activeHoldDir) {
-            fetch('/game/control?dir=' + activeHoldDir + '&hold=1').catch(() => {});
-          }
-        }, 220);
-      } else if (activeHoldDir === dir) {
-        activeHoldDir = null;
-        if (holdKeepTimer) { clearInterval(holdKeepTimer); holdKeepTimer = null; }
-        fetch('/game/control?dir=' + dir + '&hold=0').catch(() => {});
-      }
-    }
-
-    window.addEventListener('pointerup', function() {
-      if (activeHoldDir) gameHold(activeHoldDir, false);
-    });
-    window.addEventListener('pointercancel', function() {
-      if (activeHoldDir) gameHold(activeHoldDir, false);
-    });
-
-    function gameSlider(val) {
-      if (!gameEnabled || gameAutoPlay) return;
-      const now = Date.now();
-      if (now - lastSliderSend < 40) return;
-      lastSliderSend = now;
-      fetch('/game/control?pos=' + parseInt(val)).catch(() => {});
     }
 
     function gameApplyTuning() {
@@ -1637,31 +1370,6 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
         .then(data => updateGameUI(data))
         .catch(() => {});
     }
-
-    document.addEventListener('keydown', function(e) {
-      if (!gameEnabled || e.repeat) return;
-      const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
-      if (tag === 'input' || tag === 'textarea') return;
-      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
-        e.preventDefault();
-        gameHold('left', true);
-      } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
-        e.preventDefault();
-        gameHold('right', true);
-      } else if (e.key === ' ' || e.key === 'Enter') {
-        e.preventDefault();
-        gameStart();
-      }
-    });
-
-    document.addEventListener('keyup', function(e) {
-      if (!gameEnabled) return;
-      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
-        gameHold('left', false);
-      } else if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
-        gameHold('right', false);
-      }
-    });
 
     syncStatus();
     pollGameStatus();
@@ -1697,12 +1405,6 @@ bool resolveRootToken(const String &tok, const String &uptimeStr, String &out) {
   if (tok == "DEEP_SLEEP_CHECKED") { out = enableDeepSleep ? "checked" : ""; return true; }
   if (tok == "DS_START") { out = String(deepSleepStart); return true; }
   if (tok == "DS_END") { out = String(deepSleepEnd); return true; }
-  if (tok == "LAMP_BTN_CLASS") { out = lampActive ? "active" : ""; return true; }
-  if (tok == "LAMP_BTN_TEXT") { out = lampActive ? "Turn Lamp OFF" : "Turn Lamp ON"; return true; }
-  if (tok == "LAMP_STATUS") { out = lampActive ? "ON" : "OFF"; return true; }
-  if (tok == "LAMP_BRIGHTNESS") { out = String(lampBrightness); return true; }
-  if (tok == "LAMP_COVERAGE") { out = String(lampCoverage); return true; }
-  if (tok == "HOURLY_CHIME_CHECKED") { out = hourlyChimeEnabled ? "checked" : ""; return true; }
   if (tok == "GAME_MODE_CHECKED") { out = gameModeEnabled ? "checked" : ""; return true; }
   if (tok == "GAME_AUTOPLAY_CHECKED") { out = ballGame.isAutoPlay() ? "checked" : ""; return true; }
   if (tok == "GAME_BEST_SCORE") { out = String(ballGame.getHighScore()); return true; }
@@ -1846,16 +1548,8 @@ void handleUpdate() {
       if (deepSleepEnd < 0) deepSleepEnd = 0;
       if (deepSleepEnd > 23) deepSleepEnd = 23;
     }
-    hourlyChimeEnabled = server.hasArg("hourly_chime");
-
-    EEPROM.put(ADDR_AUTO_BRIGHT, autoBrightness);
-    EEPROM.put(ADDR_MANUAL_BRIGHT, manualBrightness);
-    EEPROM.put(ADDR_SHOW_CUSTOM, showCustomText);
-    writeEEPROMString(ADDR_CUSTOM_TEXT, customText, 60);
-    EEPROM.put(ADDR_DEEP_SLEEP_EN, enableDeepSleep);
     EEPROM.put(ADDR_DEEP_SLEEP_ST, deepSleepStart);
     EEPROM.put(ADDR_DEEP_SLEEP_END, deepSleepEnd);
-    EEPROM.write(ADDR_HOURLY_CHIME, hourlyChimeEnabled ? 1 : 0);
     EEPROM.commit();
     updateBrightness();
     checkNightDeepSleep();
@@ -1903,60 +1597,6 @@ void handleStopwatchStatus() {
   server.send(200, "application/json", json);
 }
 
-void handleLamp() {
-  bool changed = false;
-  if (server.hasArg("toggle")) {
-    lampActive = !lampActive;
-    changed = true;
-  } else if (server.hasArg("active")) {
-    lampActive = (server.arg("active") == "1" || server.arg("active") == "true");
-    changed = true;
-  }
-
-  if (server.hasArg("brightness")) {
-    int b = server.arg("brightness").toInt();
-    if (b < 0) b = 0;
-    if (b > 15) b = 15;
-    lampBrightness = b;
-    EEPROM.put(ADDR_LAMP_BRIGHT, lampBrightness);
-    EEPROM.commit();
-    changed = true;
-  }
-
-  if (server.hasArg("coverage")) {
-    int cov = server.arg("coverage").toInt();
-    if (cov < 10) cov = 10;
-    if (cov > 100) cov = 100;
-    lampCoverage = cov;
-    EEPROM.put(ADDR_LAMP_COVERAGE, lampCoverage);
-    EEPROM.commit();
-    changed = true;
-  }
-
-  if (changed) {
-    if (lampActive) {
-      fillLamp(lampCoverage);
-      refreshAll();
-      sendCmdAll(CMD_SHUTDOWN, 1);
-      sendCmdAll(CMD_INTENSITY, lampBrightness);
-    } else {
-      clr();
-      refreshAll();
-      lastDisplayIntensity = -1; // Force immediate reapplication of the clock's configured brightness
-      updateBrightness();
-    }
-  }
-
-  String json = "{";
-  json += "\"active\":" + String(lampActive ? "true" : "false") + ",";
-  json += "\"brightness\":" + String(lampBrightness) + ",";
-  json += "\"coverage\":" + String(lampCoverage);
-  json += "}";
-
-  server.sendHeader("Access-Control-Allow-Origin", "*");
-  server.send(200, "application/json", json);
-}
-
 void handleManualSleep() {
   unsigned long sleepSec = 3600; // Default 1 hour
   if (server.hasArg("seconds")) {
@@ -1979,92 +1619,6 @@ void handleManualSleep() {
   server.send(200, "text/plain", msg);
   delay(500);
   enterDeepSleep(sleepSec);
-}
-
-IPAddress getBroadcastIP() {
-  uint32_t mask = (uint32_t)WiFi.subnetMask();
-  if (mask == 0) {
-    return IPAddress(255, 255, 255, 255);
-  }
-  return IPAddress((uint32_t)WiFi.localIP() | ~mask);
-}
-
-void sendHourlyChimeBroadcast(int hour24, int minute, bool isTest) {
-  if (WiFi.status() != WL_CONNECTED) return;
-
-  int hour12 = hour24 % 12;
-  if (hour12 == 0) hour12 = 12;
-  const char *ampm = (hour24 < 12) ? "AM" : "PM";
-
-  char time24Buf[8];
-  snprintf(time24Buf, sizeof(time24Buf), "%02d:%02d", hour24, minute);
-
-  char labelBuf[16];
-  snprintf(labelBuf, sizeof(labelBuf), "%d:%02d %s", hour12, minute, ampm);
-
-  String payload = "{";
-  payload += "\"type\":\"hourly_chime\",";
-  payload += "\"hour\":" + String(hour24) + ",";
-  payload += "\"minute\":" + String(minute) + ",";
-  payload += "\"time24\":\"" + String(time24Buf) + "\",";
-  payload += "\"label\":\"" + String(labelBuf) + "\",";
-  payload += "\"test\":" + String(isTest ? "true" : "false");
-  payload += "}";
-
-  IPAddress bcast = getBroadcastIP();
-  chimeUdp.beginPacket(bcast, CHIME_UDP_PORT);
-  chimeUdp.print(payload);
-  chimeUdp.endPacket();
-
-  Serial.print("Sent UDP chime broadcast to ");
-  Serial.print(bcast);
-  Serial.print(":");
-  Serial.print(CHIME_UDP_PORT);
-  Serial.print(" -> ");
-  Serial.println(payload);
-}
-
-void checkHourlyChime() {
-  static unsigned long lastChimeCheckMs = 0;
-  if (millis() - lastChimeCheckMs < 500) return;
-  lastChimeCheckMs = millis();
-
-  if (!hourlyChimeEnabled || !timeSynced || WiFi.status() != WL_CONNECTED) return;
-
-  long secOfDay = getSecondOfDay();
-  int hour24 = (int)(secOfDay / 3600L);
-  int minute = (int)((secOfDay % 3600L) / 60L);
-
-  long intervalSec = (long)CHIME_INTERVAL_MINUTES * 60L;
-  if (intervalSec < 60L) intervalSec = 60L;
-  long catchWindowSec = (CHIME_INTERVAL_MINUTES <= 1) ? 30L : (deepSleepWakeChimePending ? 180L : 60L);
-
-  int currentSlot = (int)(secOfDay / intervalSec);
-  long secInSlot = secOfDay % intervalSec;
-
-  if (lastChimeSlot == -1) {
-    lastChimeSlot = currentSlot;
-    deepSleepWakeChimePending = false;
-    if (secInSlot < catchWindowSec) {
-      sendHourlyChimeBroadcast(hour24, minute, false);
-    }
-    return;
-  }
-
-  deepSleepWakeChimePending = false;
-  if (currentSlot != lastChimeSlot && secInSlot < catchWindowSec) {
-    lastChimeSlot = currentSlot;
-    sendHourlyChimeBroadcast(hour24, minute, false);
-  }
-}
-
-void handleTestChime() {
-  long secOfDay = getSecondOfDay();
-  int hour24 = timeSynced ? (int)(secOfDay / 3600L) : 12;
-  int minute = timeSynced ? (int)((secOfDay % 3600L) / 60L) : 0;
-  sendHourlyChimeBroadcast(hour24, minute, true);
-  server.sendHeader("Access-Control-Allow-Origin", "*");
-  server.send(200, "application/json", "{\"ok\":true,\"port\":" + String(CHIME_UDP_PORT) + "}");
 }
 
 void handleBuckets() {
@@ -2132,16 +1686,6 @@ void setGameModeActive(bool enable, bool persist) {
 }
 
 void handleGame() {
-  if (server.hasArg("aimode")) {
-    String m = server.arg("aimode");
-    if (m == "rl") ballGame.setAIMode(AI_RL);
-    else if (m == "smart") ballGame.setAIMode(AI_SMART);
-    else if (m == "manual") ballGame.setAIMode(AI_MANUAL);
-  } else if (server.hasArg("autoplay")) {
-    bool ai = (server.arg("autoplay") == "1" || server.arg("autoplay") == "true");
-    ballGame.setAutoPlay(ai);
-  }
-
   if (server.hasArg("reset_ai")) {
     ballGame.resetAIBrain();
     if (!gameModeEnabled) {
@@ -2190,32 +1734,6 @@ void handleGame() {
 void handleGameStatus() {
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.send(200, "application/json", ballGame.getStatusJson(showBuckets));
-}
-
-void handleGameControl() {
-  if (gameModeEnabled) {
-    unsigned long nowMs = millis();
-    if (server.hasArg("step")) {
-      String s = server.arg("step");
-      if (s == "left") ballGame.input.queueStepLeft();
-      else if (s == "right") ballGame.input.queueStepRight();
-    }
-    if (server.hasArg("dir") && server.hasArg("hold")) {
-      String d = server.arg("dir");
-      bool active = (server.arg("hold") == "1" || server.arg("hold") == "true");
-      if (d == "left") ballGame.input.setHoldLeft(active, nowMs);
-      else if (d == "right") ballGame.input.setHoldRight(active, nowMs);
-    }
-    if (server.hasArg("pos")) {
-      float norm = constrain(server.arg("pos").toFloat() / 100.0f, 0.0f, 1.0f);
-      ballGame.input.setTargetNormalized(norm);
-    }
-    if (server.hasArg("keep")) {
-      ballGame.input.keepHoldAlive(nowMs);
-    }
-  }
-  server.sendHeader("Access-Control-Allow-Origin", "*");
-  server.send(204, "text/plain", "");
 }
 
 void handleGameConfig() {
@@ -2272,7 +1790,6 @@ void setup() {
 
   esp_sleep_wakeup_cause_t wakeupReason = esp_sleep_get_wakeup_cause();
   bool wokeFromDeepSleep = (wakeupReason == ESP_SLEEP_WAKEUP_TIMER);
-  deepSleepWakeChimePending = wokeFromDeepSleep;
 
   // Release deep-sleep GPIO holds before initializing MAX7219
   gpio_deep_sleep_hold_dis();
@@ -2305,10 +1822,6 @@ void setup() {
     EEPROM.get(ADDR_DEEP_SLEEP_EN, enableDeepSleep);
     EEPROM.get(ADDR_DEEP_SLEEP_ST, deepSleepStart);
     EEPROM.get(ADDR_DEEP_SLEEP_END, deepSleepEnd);
-    EEPROM.get(ADDR_LAMP_BRIGHT, lampBrightness);
-    if (lampBrightness < 0 || lampBrightness > 15) lampBrightness = 15;
-    EEPROM.get(ADDR_LAMP_COVERAGE, lampCoverage);
-    if (lampCoverage < 10 || lampCoverage > 100) lampCoverage = 100;
 
     // Validate float and integer bounds from EEPROM to prevent NaN/garbage
     if (isnan(minTemp) || minTemp < -50.0 || minTemp > 70.0) minTemp = 100.0;
@@ -2333,10 +1846,6 @@ void setup() {
     EEPROM.get(ADDR_DEEP_SLEEP_EN, enableDeepSleep);
     EEPROM.get(ADDR_DEEP_SLEEP_ST, deepSleepStart);
     EEPROM.get(ADDR_DEEP_SLEEP_END, deepSleepEnd);
-    EEPROM.get(ADDR_LAMP_BRIGHT, lampBrightness);
-    if (lampBrightness < 0 || lampBrightness > 15) lampBrightness = 15;
-    EEPROM.get(ADDR_LAMP_COVERAGE, lampCoverage);
-    if (lampCoverage < 10 || lampCoverage > 100) lampCoverage = 100;
     showBuckets = true;
 
     if (isnan(minTemp) || minTemp < -50.0 || minTemp > 70.0) minTemp = 100.0;
@@ -2363,10 +1872,6 @@ void setup() {
     EEPROM.get(ADDR_SHOW_CUSTOM, showCustomText);
     customText = readEEPROMString(ADDR_CUSTOM_TEXT, 60);
     EEPROM.get(ADDR_DEEP_SLEEP_END, deepSleepEnd);
-    EEPROM.get(ADDR_LAMP_BRIGHT, lampBrightness);
-    if (lampBrightness < 0 || lampBrightness > 15) lampBrightness = 15;
-    EEPROM.get(ADDR_LAMP_COVERAGE, lampCoverage);
-    if (lampCoverage < 10 || lampCoverage > 100) lampCoverage = 100;
 
     enableDeepSleep = true;
     deepSleepStart = 3;
@@ -2400,10 +1905,6 @@ void setup() {
     enableDeepSleep = true;
     deepSleepStart = 3;
     deepSleepEnd = 7;
-    lampBrightness = 15;
-    lampCoverage = 100;
-    uint8_t oldChimeByte = EEPROM.read(110);
-    hourlyChimeEnabled = (oldChimeByte != 0);
 
     if (isnan(minTemp) || minTemp < -50.0 || minTemp > 70.0) minTemp = 100.0;
     if (isnan(maxTemp) || maxTemp < -50.0 || maxTemp > 70.0) maxTemp = -100.0;
@@ -2413,9 +1914,6 @@ void setup() {
     EEPROM.put(ADDR_DEEP_SLEEP_EN, enableDeepSleep);
     EEPROM.put(ADDR_DEEP_SLEEP_ST, deepSleepStart);
     EEPROM.put(ADDR_DEEP_SLEEP_END, deepSleepEnd);
-    EEPROM.put(ADDR_LAMP_BRIGHT, lampBrightness);
-    EEPROM.put(ADDR_LAMP_COVERAGE, lampCoverage);
-    EEPROM.write(ADDR_HOURLY_CHIME, hourlyChimeEnabled ? 1 : 0);
     EEPROM.write(ADDR_SHOW_BUCKETS, showBuckets ? 1 : 0);
     EEPROM.commit();
     Serial.println("Upgraded configs from EEPROM (V3 -> V6)");
@@ -2444,9 +1942,6 @@ void setup() {
     EEPROM.put(ADDR_DEEP_SLEEP_EN, enableDeepSleep);
     EEPROM.put(ADDR_DEEP_SLEEP_ST, deepSleepStart);
     EEPROM.put(ADDR_DEEP_SLEEP_END, deepSleepEnd);
-    EEPROM.put(ADDR_LAMP_BRIGHT, lampBrightness);
-    EEPROM.put(ADDR_LAMP_COVERAGE, lampCoverage);
-    EEPROM.write(ADDR_HOURLY_CHIME, hourlyChimeEnabled ? 1 : 0);
     EEPROM.write(ADDR_SHOW_BUCKETS, showBuckets ? 1 : 0);
     EEPROM.commit();
     Serial.println("Upgraded configs from EEPROM (V2 -> V6)");
@@ -2469,16 +1964,10 @@ void setup() {
     EEPROM.put(ADDR_DEEP_SLEEP_EN, enableDeepSleep);
     EEPROM.put(ADDR_DEEP_SLEEP_ST, deepSleepStart);
     EEPROM.put(ADDR_DEEP_SLEEP_END, deepSleepEnd);
-    EEPROM.put(ADDR_LAMP_BRIGHT, lampBrightness);
-    EEPROM.put(ADDR_LAMP_COVERAGE, lampCoverage);
-    EEPROM.write(ADDR_HOURLY_CHIME, hourlyChimeEnabled ? 1 : 0);
     EEPROM.write(ADDR_SHOW_BUCKETS, showBuckets ? 1 : 0);
     EEPROM.commit();
     Serial.println("Initialized EEPROM to V6 defaults");
   }
-
-  uint8_t chimeByte = EEPROM.read(ADDR_HOURLY_CHIME);
-  hourlyChimeEnabled = (chimeByte != 0);
 
   uint16_t savedHighScore = 0;
   EEPROM.get(ADDR_GAME_HIGHSCORE, savedHighScore);
@@ -2543,13 +2032,9 @@ void setup() {
   server.on("/stopwatch", handleStopwatch);
   server.on("/stopwatch/status", handleStopwatchStatus);
   server.on("/sleep", handleManualSleep);
-  server.on("/lamp", handleLamp);
-  server.on("/lamp/status", handleLamp);
-  server.on("/chime/test", handleTestChime);
   server.on("/buckets", handleBuckets);
   server.on("/game", handleGame);
   server.on("/game/status", handleGameStatus);
-  server.on("/game/control", handleGameControl);
   server.on("/game/config", handleGameConfig);
   server.begin();
   Serial.println("HTTP server started");
@@ -2581,7 +2066,6 @@ byte del = 0;
 // =======================================================================
 void loop() {
   server.handleClient();
-  checkHourlyChime();
 
   // Non-blocking WiFi reconnect check
   static unsigned long lastWifiCheck = 0;
@@ -2592,20 +2076,6 @@ void loop() {
       WiFi.reconnect();
     }
   }
-
-  static bool lastLoopLampActive = false;
-  if (lampActive) {
-    if (!lastLoopLampActive) {
-      fillLamp(lampCoverage);
-      refreshAll();
-      sendCmdAll(CMD_SHUTDOWN, 1);
-      sendCmdAll(CMD_INTENSITY, lampBrightness);
-      lastLoopLampActive = true;
-    }
-    smartDelay(50);
-    return;
-  }
-  lastLoopLampActive = false;
 
   if (showStopwatch) {
     if (displayPower) {
@@ -2636,7 +2106,7 @@ void loop() {
     updateBrightness();
 
     static bool wasDisplayOffInGame = false;
-    if (displayPower) {
+    if (displayPower && !displayNightOff) {
       if (wasDisplayOffInGame) {
         wasDisplayOffInGame = false;
         gameClockForceRedraw = true;
@@ -3039,7 +2509,6 @@ void showAnimClock() {
 
     while (millis() - frameStartMs < 30UL) {
       server.handleClient();
-      checkHourlyChime();
 
       unsigned long nowMs = millis();
       if (nowMs - lastPhysicsMs >= 15UL) {
@@ -3485,18 +2954,17 @@ bool updateTemperature(float newTemp) {
 }
 
 void updateBrightness() {
-  if (lampActive)
-    return; // Flashlight/Lamp is active with its own separate brightness; do not touch
-
   if (!timeSynced && localEpoc == 0)
     return; // Wait until time is synced
 
   int hour24 = getHour24();
 
   static bool lastPowerState = true; // true = ON, false = OFF
+  static unsigned long lastRegRefreshMs = 0;
 
   int currentIntensity = DAY_INTENSITY;
   bool currentPowerState = displayPower;
+  displayNightOff = false;
 
   if (autoBrightness && currentPowerState) {
     // Night Mode logic
@@ -3504,7 +2972,7 @@ void updateBrightness() {
       currentIntensity = NIGHT_INTENSITY;
     }
 
-    // Deep Night Mode logic (follows deep sleep schedule when enabled)
+    // Deep Night Mode logic (turns OFF both clock and Game Mode during 3 AM–7 AM)
     int offStart = enableDeepSleep ? deepSleepStart : DEEP_NIGHT_START;
     int offEnd = enableDeepSleep ? deepSleepEnd : DEEP_NIGHT_END;
     bool inOffWindow = (offStart < offEnd)
@@ -3512,6 +2980,7 @@ void updateBrightness() {
                          : (offStart > offEnd && (hour24 >= offStart || hour24 < offEnd));
     if (inOffWindow) {
       currentPowerState = false;
+      displayNightOff = true;
     }
   } else if (currentPowerState) {
     currentIntensity = manualBrightness;
@@ -3519,16 +2988,30 @@ void updateBrightness() {
 
   // Handle Power State (Shutdown/Wakeup)
   if (currentPowerState != lastPowerState) {
-    sendCmdAll(CMD_SHUTDOWN, currentPowerState ? 1 : 0);
+    restoreMAX7219Registers(currentIntensity, currentPowerState);
     lastPowerState = currentPowerState;
+    lastRegRefreshMs = millis();
+    if (currentPowerState && gameModeEnabled) {
+      gameClockForceRedraw = true;
+    }
     Serial.print("Display Power updated to: ");
     Serial.println(currentPowerState ? "ON" : "OFF");
+  }
+
+  // Periodic MAX7219 self-heal every 30s (prevents blank digits after hours of SPI/noise glitches)
+  bool needRegRefresh = (millis() - lastRegRefreshMs >= 30000UL);
+  if (needRegRefresh) {
+    lastRegRefreshMs = millis();
+    restoreMAX7219Registers(currentIntensity, currentPowerState);
+    if (currentPowerState && gameModeEnabled) {
+      gameClockForceRedraw = true;
+    }
   }
 
   // Handle Intensity (only if display is ON)
   static bool lastBucketDimApplied = false;
   bool applyBucketDim = showBuckets && !showStopwatch && !gameModeEnabled;
-  if (currentPowerState && ((currentIntensity != lastDisplayIntensity) || (applyBucketDim != lastBucketDimApplied))) {
+  if (currentPowerState && (needRegRefresh || (currentIntensity != lastDisplayIntensity) || (applyBucketDim != lastBucketDimApplied))) {
     sendCmdAll(CMD_INTENSITY, currentIntensity);
     if (applyBucketDim) {
       // Keep side water buckets gently dimmer than the middle clock panels
@@ -3541,8 +3024,10 @@ void updateBrightness() {
     }
     lastDisplayIntensity = currentIntensity;
     lastBucketDimApplied = applyBucketDim;
-    Serial.print("Clock brightness updated to: ");
-    Serial.println(currentIntensity);
+    if (!needRegRefresh) {
+      Serial.print("Clock brightness updated to: ");
+      Serial.println(currentIntensity);
+    }
   }
 }
 
@@ -3581,7 +3066,7 @@ void enterDeepSleep(unsigned long sleepSeconds) {
 }
 
 void checkNightDeepSleep() {
-  if (!enableDeepSleep || !timeSynced || !displayPower || showStopwatch || lampActive || gameModeEnabled) {
+  if (!enableDeepSleep || !timeSynced || !displayPower || showStopwatch || gameModeEnabled) {
     return;
   }
 

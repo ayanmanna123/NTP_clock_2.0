@@ -5,7 +5,7 @@
 #include <math.h>
 #include <string.h>
 #if defined(ESP32)
-#include <Preferences.h>
+#include <SPIFFS.h>
 #endif
 
 // =======================================================================
@@ -14,16 +14,17 @@
 //   Panels 2..7 (cols 16..63): Independent HH:MM:SS Digital Clock (6 panels)
 //
 // Features:
-//   1. GameState, GameConfig & AI Mode (RL AI / Smart AI / Manual)
-//   2. BallPhysics (sub-stepped delta-time + predictive landing solver)
+//   1. GameState, GameConfig & Pure Tri-Agent RL Mode (Smart AI & Manual removed)
+//   2. BallPhysics (exact constant-gravity rigid-sphere physics with spin & friction)
 //   3. Multi-Ball support (1 -> 2 -> 3 balls, NO time limits!)
 //   4. PaddleController (balanced horizontal-only paddle)
-//   5. GameInput (hardware-decoupled web + optional physical GPIO buttons)
-//   6. QLearningAgent (on-device tabular Q-Learning Reinforcement Learning)
+//   5. GameInput (minimal start/restart trigger)
+//   6. QLearningAgent (Agent 1: tray move) + MetaQLearningAgent (Agent 2: arena)
+//      + SpeedQLearningAgent (Agent 3: 20ms speed mult + 3-ep game/tray speed)
 //   7. GameRenderer (isolated Panels 0..1 renderer via refreshPanelRange)
-//   8. GameEngine (state machine + FULL Autonomous Meta-AI Controller)
-//      Motive: Achieve 3-ball balancing at MAXIMUM sustainable speed
-//      Limits preserved: Ball count (1..5) & Tray size balance per ball count
+//   8. GameEngine (state machine + SPIFFS atomic persistence)
+//      Motive: Balanced 1/2/3-ball mastery at playable speed (0.50x..2.50x)
+//      Limits preserved: Ball count (1..3) & Tray size balance per ball count
 // =======================================================================
 
 #define GAME_PANEL_START    0
@@ -96,11 +97,11 @@
 #define SPEED_TOTAL_Q      (SPEED_NUM_STATES * SPEED_NUM_ACTIONS) // 180 floats (~0.7 KB)
 #define SPEED_WINDOW_EPS   3  // Macro loop observes performance over 3 episodes per decision
 
-#define RL_SAVE_NAMESPACE   "rlgame"
-#define RL_SAVE_KEY         "state"
+#define RL_SAVE_FILE        "/rlgame.bin"
+#define RL_SAVE_TMP_FILE    "/rlgame.tmp"
 #define RL_SAVE_MAGIC       0x524C4731UL // "RLG1"
-#define RL_SAVE_VERSION     9
-#define RL_SAVE_INTERVAL_MS 20000UL      // Min flash write interval during live play
+#define RL_SAVE_VERSION     10
+#define RL_SAVE_INTERVAL_MS 90000UL      // Wear-safe 90s flash save interval on SPIFFS
 
 // Checksummed snapshot persisted in ESP32 NVS flash across power cuts
 struct RLSaveData {
@@ -193,9 +194,7 @@ enum GameState : uint8_t {
 };
 
 enum GameAIMode : uint8_t {
-  AI_MANUAL = 0, // Player controls paddle via web UI / keyboard / buttons
-  AI_SMART  = 1, // Predictive physics AI (always efficient showcase)
-  AI_RL     = 2  // On-device Tabular Q-Learning RL AI + Auto-Curriculum
+  AI_RL = 2 // Pure on-device Tri-Agent Tabular Q-Learning RL
 };
 
 inline const char *gameStateToString(GameState state) {
@@ -210,12 +209,8 @@ inline const char *gameStateToString(GameState state) {
 }
 
 inline const char *gameAIModeToString(GameAIMode mode) {
-  switch (mode) {
-    case AI_MANUAL: return "manual";
-    case AI_SMART:  return "smart";
-    case AI_RL:     return "rl";
-    default:        return "rl";
-  }
+  (void)mode;
+  return "rl";
 }
 
 struct GameConfig {
@@ -401,69 +396,6 @@ public:
     if (y < 0) return 0;
     if (y >= arenaHeight) return arenaHeight - 1;
     return y;
-  }
-
-  // Exact ceiling-reflection-aware wall-clock time (s) until ball reaches paddle contact plane
-  float estimateTimeToPaddle(const GameConfig &cfg, float levelSpeedMult, int score) const {
-    if (!active) return 999.0f;
-    (void)score;
-    float g = (isfinite(cfg.gravity) && cfg.gravity > 0.0001f) ? cfg.gravity : 9.81f;
-    float timeScale = fmaxf(levelSpeedMult, 0.01f);
-    float contactY = (float)cfg.paddleY - 0.5f - cfg.ballRadius;
-    float dist = contactY - ballY;
-    if (dist <= 0.0f && velocityY >= 0.0f) return 0.0f;
-
-    float simT = 0.0f;
-    if (velocityY < 0.0f) {
-      float tTop = (-velocityY) / g;
-      float apexY = ballY + velocityY * tTop + 0.5f * g * tTop * tTop;
-      if (apexY < 0.0f) {
-        float discTop = velocityY * velocityY - 2.0f * g * ballY;
-        if (discTop >= 0.0f) {
-          float tHit = (-velocityY - sqrtf(discTop)) / g;
-          float vyAfter = fabsf(velocityY + g * tHit) * cfg.wallDamping;
-          float discDown = vyAfter * vyAfter + 2.0f * g * contactY;
-          float tDown = (-vyAfter + sqrtf(discDown)) / g;
-          simT = tHit + tDown;
-          return simT / timeScale;
-        }
-      }
-    }
-
-    float disc = velocityY * velocityY + 2.0f * g * dist;
-    if (disc < 0.0f) return 99.0f;
-    simT = (-velocityY + sqrtf(disc)) / g;
-    return (simT > 0.0f) ? (simT / timeScale) : 0.0f;
-  }
-
-  // Predict exact X coordinate where ball reaches paddle contact plane (exact same physics)
-  float predictLandingX(const GameConfig &cfg, float levelSpeedMult, int score) const {
-    (void)score;
-    (void)levelSpeedMult;
-    BallPhysics sim = *this;
-    sim.gravity = cfg.gravity;
-    const float g = sim.gravity;
-    const float minX = 0.0f;
-    const float maxX = (float)(cfg.arenaWidth - 1);
-    const float contactY = (float)cfg.paddleY - 0.5f - cfg.ballRadius;
-
-    if (sim.velocityY > 0.0f && sim.ballY >= contactY) {
-      return constrainFloat(sim.ballX, minX, maxX);
-    }
-
-    const float simDt = 0.006f;
-    for (int i = 0; i < 600; i++) {
-      sim.ballX += sim.velocityX * simDt;
-      sim.ballY += sim.velocityY * simDt + 0.5f * g * simDt * simDt;
-      sim.velocityY += g * simDt;
-      sim.resolveWalls(cfg);
-
-      if (sim.velocityY > 0.0f && sim.ballY >= contactY) {
-        return constrainFloat(sim.ballX, minX, maxX);
-      }
-    }
-
-    return constrainFloat(sim.ballX, minX, maxX);
   }
 
 private:
@@ -1864,8 +1796,8 @@ public:
   void begin(int savedHighScore = 0) {
     input.begin();
     rlAgent.resetBrain();
-    aiMode = config.defaultAIMode;
-    autoPlay = (aiMode != AI_MANUAL);
+    aiMode = AI_RL;
+    autoPlay = true;
     highScore = (savedHighScore >= 0 && savedHighScore <= 9999) ? savedHighScore : 0;
     state = CLOCK_MODE;
     resetCurriculum();
@@ -1882,7 +1814,7 @@ public:
   GameState getState() const   { return state; }
   GameAIMode getAIMode() const { return aiMode; }
   bool isEnabled() const       { return state != CLOCK_MODE; }
-  bool isAutoPlay() const      { return aiMode != AI_MANUAL; }
+  bool isAutoPlay() const      { return true; }
   int getScore() const         { return score; }
   int getHighScore() const     { return highScore; }
   int getLevel() const         { return level; }
@@ -1972,8 +1904,8 @@ public:
     }
 
     savedGameModeOn = (in.gameModeOn != 0);
-    aiMode = (in.aiMode <= (uint8_t)AI_RL) ? (GameAIMode)in.aiMode : AI_RL;
-    autoPlay = (aiMode != AI_MANUAL);
+    aiMode = AI_RL;
+    autoPlay = true;
 
     level = (in.level >= 1 && in.level <= 999999) ? in.level : 1;
     activeBalls = (in.activeBalls >= 1 && in.activeBalls <= GAME_MAX_BALLS) ? in.activeBalls : 1;
@@ -2070,55 +2002,112 @@ public:
     return true;
   }
 
-  // Load saved RL brain + stage from ESP32 NVS flash (safe across power cuts)
+  // Ensure SPIFFS filesystem is mounted once (safe to call repeatedly)
+  bool ensureSPIFFS() {
+#if defined(ESP32)
+    if (spiffsMounted) return true;
+    if (!SPIFFS.begin(true)) {
+      Serial.println("[RL] SPIFFS mount FAILED!");
+      return false;
+    }
+    spiffsMounted = true;
+    return true;
+#else
+    return false;
+#endif
+  }
+
+  // Load saved RL brain + stage from ESP32 SPIFFS (1.4 MB, exact float Q-tables!)
   // Heap-allocated so RLSaveData (~8 KB) never overflows ESP32-C3's 8 KB loopTask stack
   bool loadFromFlash() {
 #if defined(ESP32)
-    Preferences prefs;
-    if (!prefs.begin(RL_SAVE_NAMESPACE, true)) return false;
-    size_t len = prefs.getBytesLength(RL_SAVE_KEY);
-    if (len != sizeof(RLSaveData)) {
-      prefs.end();
+    if (!ensureSPIFFS()) return false;
+    if (!SPIFFS.exists(RL_SAVE_FILE)) {
+      Serial.println("[RL] No SPIFFS save file yet.");
+      return false;
+    }
+    File f = SPIFFS.open(RL_SAVE_FILE, "r");
+    if (!f) {
+      Serial.println("[RL] Failed to open save file for reading.");
+      return false;
+    }
+    if (f.size() != sizeof(RLSaveData)) {
+      Serial.print("[RL] Save size mismatch: got ");
+      Serial.print((int)f.size());
+      Serial.print(", expected ");
+      Serial.println((int)sizeof(RLSaveData));
+      f.close();
       return false;
     }
     RLSaveData *snap = (RLSaveData *)malloc(sizeof(RLSaveData));
     if (!snap) {
-      prefs.end();
+      Serial.println("[RL] malloc FAILED during loadFromFlash!");
+      f.close();
       return false;
     }
-    size_t readLen = prefs.getBytes(RL_SAVE_KEY, snap, sizeof(RLSaveData));
-    prefs.end();
+    size_t readLen = f.read((uint8_t *)snap, sizeof(RLSaveData));
+    f.close();
     bool ok = (readLen == sizeof(RLSaveData)) ? importSaveData(*snap) : false;
     free(snap);
+    if (!ok) {
+      Serial.println("[RL] Save checksum/version invalid; ignoring old save.");
+    }
     return ok;
 #else
     return false;
 #endif
   }
 
-  // Save RL brain + stage immediately to ESP32 NVS flash
+  // Save RL brain + stage atomically to SPIFFS (/rlgame.tmp -> /rlgame.bin)
   // Heap-allocated so RLSaveData (~8 KB) never overflows ESP32-C3's 8 KB loopTask stack
   bool saveToFlash(bool gameModeCurrentlyOn) {
 #if defined(ESP32)
+    if (!ensureSPIFFS()) return false;
     RLSaveData *snap = (RLSaveData *)malloc(sizeof(RLSaveData));
-    if (!snap) return false;
+    if (!snap) {
+      Serial.println("[RL] malloc FAILED during saveToFlash!");
+      return false;
+    }
     exportSaveData(*snap, gameModeCurrentlyOn);
-    Preferences prefs;
-    if (!prefs.begin(RL_SAVE_NAMESPACE, false)) {
+
+    File f = SPIFFS.open(RL_SAVE_TMP_FILE, "w");
+    if (!f) {
+      Serial.println("[RL] SPIFFS open temp file FAILED!");
       free(snap);
       return false;
     }
-    size_t written = prefs.putBytes(RL_SAVE_KEY, snap, sizeof(RLSaveData));
-    prefs.end();
+    size_t written = f.write((const uint8_t *)snap, sizeof(RLSaveData));
+    f.flush();
+    f.close();
     free(snap);
-    if (written == sizeof(RLSaveData)) {
-      saveDirty = false;
-      saveForceNow = false;
-      episodesSinceSave = 0;
-      lastSaveMs = millis();
-      return true;
+
+    if (written != sizeof(RLSaveData)) {
+      Serial.print("[RL] SPIFFS write short: ");
+      Serial.print((int)written);
+      Serial.print("/");
+      Serial.println((int)sizeof(RLSaveData));
+      SPIFFS.remove(RL_SAVE_TMP_FILE);
+      return false;
     }
-    return false;
+
+    SPIFFS.remove(RL_SAVE_FILE);
+    if (!SPIFFS.rename(RL_SAVE_TMP_FILE, RL_SAVE_FILE)) {
+      Serial.println("[RL] SPIFFS rename FAILED!");
+      return false;
+    }
+
+    saveDirty = false;
+    saveForceNow = false;
+    episodesSinceSave = 0;
+    lastSaveMs = millis();
+    Serial.print("[RL] Saved brain to SPIFFS (");
+    Serial.print((int)written);
+    Serial.print(" B, ep=");
+    Serial.print(rlAgent.episodes);
+    Serial.print(", game=");
+    Serial.print(gameModeCurrentlyOn ? "ON" : "OFF");
+    Serial.println(")");
+    return true;
 #else
     (void)gameModeCurrentlyOn;
     saveDirty = false;
@@ -2129,11 +2118,10 @@ public:
 #endif
   }
 
-  // Returns true when loop() should persist progress to flash (wear-safe throttling)
+  // Wear-safe throttling: save only when forced OR every RL_SAVE_INTERVAL_MS (90s)
   bool consumeSaveRequest(unsigned long nowMs) {
     if (!saveDirty) return false;
     if (saveForceNow) return true;
-    if (episodesSinceSave >= 5) return true;
     if ((nowMs - lastSaveMs) >= RL_SAVE_INTERVAL_MS) return true;
     return false;
   }
@@ -2144,21 +2132,20 @@ public:
   }
 
   void setAIMode(GameAIMode mode) {
-    aiMode = mode;
-    autoPlay = (mode != AI_MANUAL);
+    (void)mode;
+    aiMode = AI_RL;
+    autoPlay = true;
     input.reset();
     rlAgent.resetEpisode();
     markSaveDirty(true);
-    if (autoPlay) {
-      pickNextAiAimOffset();
-      if (state == GAME_READY && !countdownActive) {
-        beginCountdown(millis());
-      }
+    if (state == GAME_READY && !countdownActive) {
+      beginCountdown(millis());
     }
   }
 
   void setAutoPlay(bool enable) {
-    setAIMode(enable ? AI_RL : AI_MANUAL);
+    (void)enable;
+    setAIMode(AI_RL);
   }
 
   // Time limits & forced episode gates COMPLETELY REMOVED!
@@ -2331,8 +2318,7 @@ public:
     if (episodeCount < 1) episodeCount = 1;
     if (episodeCount > 100) episodeCount = 100;
 
-    GameAIMode savedMode = aiMode;
-    if (savedMode == AI_MANUAL) savedMode = AI_RL;
+    GameAIMode savedMode = AI_RL;
 
     for (int ep = 0; ep < episodeCount; ep++) {
       BallPhysics simBalls[GAME_MAX_BALLS];
@@ -2526,15 +2512,7 @@ public:
     float simDt = dt * levelSpeed;
 
     if (state == GAME_PLAYING) {
-      if (aiMode == AI_RL) {
-        updatePaddleRL(dt, nowMs);
-      } else if (aiMode == AI_SMART) {
-        updatePaddleSmartAI(dt);
-      } else {
-        updatePaddleFromInput(dt);
-      }
-    } else if (state == GAME_READY && aiMode == AI_MANUAL) {
-      updatePaddleFromInput(dt);
+      updatePaddleRL(dt, nowMs);
     }
 
     float paddleVelX = (simDt > 1e-6f) ? ((paddle.paddleX - prevPaddleX) / simDt) : 0.0f;
@@ -2922,7 +2900,8 @@ private:
   unsigned long lastHitAnimMs  = 0;
   unsigned long lastLevelUpMs  = 0;
 
-  // Flash persistence state (wear-safe throttling)
+  // Flash persistence state (SPIFFS, wear-safe 90s throttling)
+  bool          spiffsMounted     = false;
   bool          savedGameModeOn   = false;
   bool          restoredFromFlash = false;
   bool          saveDirty         = false;
@@ -3014,63 +2993,6 @@ private:
       }
     }
     return bestIdx;
-  }
-
-  // Pick most urgent ball using time-to-impact + horizontal distance tie-break (AI_SMART showcase ONLY)
-  int findMostUrgentBall(const BallPhysics *arr, int count, float spdMult, int curScore, float paddleCenterX) const {
-    int bestIdx = 0;
-    float bestScore = 9999.0f;
-    for (int i = 0; i < count; i++) {
-      if (!arr[i].active) continue;
-      float t = arr[i].estimateTimeToPaddle(config, spdMult, curScore);
-      float distPenalty = fabsf(arr[i].ballX - paddleCenterX) * 0.012f; // Subtle optimal tie-break
-      float urgency = t + distPenalty;
-      if (urgency < bestScore) {
-        bestScore = urgency;
-        bestIdx = i;
-      }
-    }
-    return bestIdx;
-  }
-
-  // Exact interval-intersection multi-ball lookahead:
-  //   - If Ball #1 and Ball #2 can BOTH be caught from one spot, center strictly between them.
-  //   - Otherwise catch Ball #1 at the safe outer edge tilted closest to Ball #2!
-  //   - When Ball #1 is still far away, pre-position smoothly toward the weighted pair centroid.
-  float computeMultiBallFocusX(const BallPhysics *arr, int count, int urgentIdx, float spdMult, int curScore) const {
-    const BallPhysics &b1 = arr[urgentIdx];
-    float t1 = b1.estimateTimeToPaddle(config, spdMult, curScore);
-    float x1 = b1.predictLandingX(config, spdMult, curScore);
-    if (count < 2) return x1;
-
-    int secondIdx = -1;
-    float t2 = 9999.0f;
-    for (int i = 0; i < count; i++) {
-      if (i == urgentIdx || !arr[i].active) continue;
-      float ti = arr[i].estimateTimeToPaddle(config, spdMult, curScore);
-      if (ti < t2) {
-        t2 = ti;
-        secondIdx = i;
-      }
-    }
-    if (secondIdx < 0) return x1;
-
-    float x2 = arr[secondIdx].predictLandingX(config, spdMult, curScore);
-    float halfSafe = fmaxf(0.0f, ((float)(config.paddleWidth - 1) * 0.5f) + 0.15f);
-    float dtGap = fmaxf(0.0f, t2 - t1);
-
-    float target = x1;
-    if (fabsf(x2 - x1) <= 2.0f * halfSafe) {
-      // Both balls fit inside the tray simultaneously — sit dead-center between them!
-      target = (x1 + x2) * 0.5f;
-    } else if (dtGap < 1.25f && halfSafe > 0.0f) {
-      // Place Ball #1 cleanly on the safe edge nearest Ball #2 to minimize next travel!
-      target = (x2 > x1) ? (x1 + halfSafe) : (x1 - halfSafe);
-    }
-
-    if (target < 0.0f) target = 0.0f;
-    if (target > (float)(config.arenaWidth - 1)) target = (float)(config.arenaWidth - 1);
-    return target;
   }
 
   float computeStepReward(float oldAbsDx, float newAbsDx, float ballY) const {
@@ -3482,28 +3404,6 @@ private:
     applyActionToPaddle(paddle, currentRlAction, dt, levelSpeed);
   }
 
-  void updatePaddleSmartAI(float dt) {
-    int urgentIdx = findMostUrgentBall(balls, activeBalls, levelSpeed, score, paddle.getCenterX());
-    lastUrgentIdx = urgentIdx;
-    const BallPhysics &ub = balls[urgentIdx];
-    lastReboundBlendPct = (ub.velocityY > 0.0f) ? 65 : 45;
-
-    float predictedX = ub.predictLandingX(config, levelSpeed, score);
-    float desiredOffset = aiAimOffset;
-    if (predictedX < 1.2f && desiredOffset < 0.0f) desiredOffset = 0.0f;
-    if (predictedX > (float)(config.arenaWidth - 2) && desiredOffset > 0.0f) desiredOffset = 0.0f;
-
-    float centerTarget = predictedX - desiredOffset;
-    aiTargetX = centerTarget - (float)(config.paddleWidth - 1) * 0.5f;
-
-    float maxLeft = (float)(config.arenaWidth - config.paddleWidth);
-    if (aiTargetX < 0.0f) aiTargetX = 0.0f;
-    if (aiTargetX > maxLeft) aiTargetX = maxLeft;
-
-    float trackScale = (ub.velocityY > 0.0f) ? 1.15f : 0.48f;
-    paddle.moveToward(aiTargetX, dt * trackScale, config, levelSpeed);
-  }
-
   void beginCountdown(unsigned long nowMs) {
     countdownActive = true;
     stateEnterMs = nowMs;
@@ -3511,21 +3411,6 @@ private:
     lastRoundWon = false;
     balls[0].hoverAbovePaddle(config, paddle.getCenterX(), nowMs);
     for (int b = 1; b < GAME_MAX_BALLS; b++) balls[b].active = false;
-  }
-
-  void updatePaddleFromInput(float dt) {
-    int stepDelta = input.consumeStepDelta();
-    if (stepDelta != 0) paddle.moveBy((float)stepDelta, config);
-
-    if (input.hasActiveTarget()) {
-      float targetX = input.getTargetNormalized() * (float)(config.arenaWidth - config.paddleWidth);
-      paddle.moveToward(targetX, dt, config);
-      if (fabsf(targetX - paddle.paddleX) < 0.05f) input.clearTarget();
-    } else if (input.isLeftHeld()) {
-      paddle.moveLeft(dt, config);
-    } else if (input.isRightHeld()) {
-      paddle.moveRight(dt, config);
-    }
   }
 
   void renderCurrentState(byte *screenBuf, unsigned long nowMs) {
