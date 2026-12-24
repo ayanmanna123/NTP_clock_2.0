@@ -227,10 +227,15 @@ struct GameConfig {
   float maxBounceVelY     = 11.0f;       // Retained for save/UI compatibility
   float maxVelX           = 12.0f;       // Retained for UI/config compatibility
   float wallDamping       = 0.99f;       // Wall/ceiling coefficient of restitution (0..1)
-  float paddleRestitution = 1.00f;       // Paddle normal coefficient of restitution (0..1)
-  float ballRestitution   = 1.00f;       // Ball-to-ball normal coefficient of restitution (0..1)
-  float paddleFriction    = 0.35f;       // Coulomb friction between moving tray & ball
+  float paddleRestitution = 1.00f;       // Elastic tray normal restitution (keeps bounces alive)
+  float ballRestitution   = 0.90f;       // Slight damping on ball-to-ball impacts (0..1)
+  float paddleFriction    = 0.10f;       // Smooth tray Coulomb friction
   float wallFriction      = 0.08f;       // Wall/ceiling/ball tangential friction coupling spin
+  float airDragCoeff      = 0.025f;      // Excess-speed air drag (applied only above 12 c/s)
+  float paddleMaxBounceVx = 10.0f;       // Max tray velocity transferred into a bounce (c/s)
+  float minBounceApexRows = 4.2f;        // Powered-tray floor so bounces never die out (rows)
+  float maxBallSpeed      = 16.0f;       // Terminal velocity cap for ball speed (c/s)
+  float maxBallSpin       = 20.0f;       // Max angular velocity magnitude (rad/s)
   float randomVariation   = 0.0f;        // Unused in real-world physics (kept for save compat)
 
   float speedScalePerHit  = 0.0f;        // Unused in real-world physics (time scaled uniformly)
@@ -252,7 +257,7 @@ struct GameConfig {
 //    - Exact constant-acceleration kinematics (no Euler energy drift)
 //    - Solid-sphere spin (omega, I = 2/5 m R^2) + Coulomb friction on
 //      walls, ceiling, moving paddle (flat + rounded endcaps) & ball pairs
-//    - Zero fake minVx/minVy boosts, zero bounce jitter, zero arcade caps
+//    - Quadratic air drag, rubber restitution, bounded bounce impulse & terminal speed
 // =======================================================================
 class BallPhysics {
 public:
@@ -407,6 +412,22 @@ private:
     return v;
   }
 
+  // Enforce physical terminal speed & spin ceilings (prevents teleporting edge-clips)
+  void clampSpeedAndSpin(const GameConfig &cfg) {
+    if (cfg.maxBallSpeed > 1.0f) {
+      float spdSq = velocityX * velocityX + velocityY * velocityY;
+      float maxSq = cfg.maxBallSpeed * cfg.maxBallSpeed;
+      if (spdSq > maxSq) {
+        float scale = cfg.maxBallSpeed / sqrtf(spdSq);
+        velocityX *= scale;
+        velocityY *= scale;
+      }
+    }
+    if (cfg.maxBallSpin > 0.1f) {
+      omega = constrainFloat(omega, -cfg.maxBallSpin, cfg.maxBallSpin);
+    }
+  }
+
   // Real wall & ceiling reflection with restitution & solid-sphere spin friction
   bool resolveWalls(const GameConfig &cfg) {
     bool hit = false;
@@ -482,6 +503,18 @@ private:
     ballY += velocityY * stepDt + 0.5f * gravity * stepDt * stepDt;
     velocityY += gravity * stepDt;
 
+    // Excess-speed air drag: normal rallies keep full bounce height, fast spikes bleed off naturally
+    if (cfg.airDragCoeff > 0.0f) {
+      float speed = sqrtf(velocityX * velocityX + velocityY * velocityY);
+      if (speed > 12.0f) {
+        float excess = speed - 12.0f;
+        float drag = 1.0f / (1.0f + cfg.airDragCoeff * excess * stepDt);
+        velocityX *= drag;
+        velocityY *= drag;
+      }
+      omega /= (1.0f + 0.06f * stepDt);
+    }
+
     if (resolveWalls(cfg)) hitWall = true;
 
     // Capsule paddle collision: flat horizontal top [paddleX..paddleX+width-1] + rounded endcaps
@@ -504,8 +537,11 @@ private:
           ny = dy / dist;
         }
 
+        // Clamp tray velocity transferred during bounce so fast catches don't launch balls
+        float bouncePaddleVx = constrainFloat(paddleVelX, -cfg.paddleMaxBounceVx, cfg.paddleMaxBounceVx);
+
         // Relative velocity at contact against moving paddle (paddleVelY = 0)
-        float rvx = velocityX - paddleVelX;
+        float rvx = velocityX - bouncePaddleVx;
         float rvy = velocityY;
         float vn = rvx * nx + rvy * ny;
 
@@ -526,7 +562,7 @@ private:
           // Tangent t = (-ny, nx) -> for flat top n=(0,-1), t=(1,0)
           float tx = -ny;
           float ty = nx;
-          float postRvx = velocityX - paddleVelX;
+          float postRvx = velocityX - bouncePaddleVx;
           float postRvy = velocityY;
           float vt = (postRvx * tx + postRvy * ty) - omega * R;
           float jt = constrainFloat(-(2.0f / 7.0f) * vt, -mu * jn, mu * jn);
@@ -534,12 +570,21 @@ private:
           velocityY += jt * ty;
           omega -= (2.5f / R) * jt;
 
+          // Powered-tray spring floor: guarantees bounces never decay and die out on the 8-row matrix
+          if (ny < -0.7f && cfg.minBounceApexRows > 0.5f) {
+            float minUpVy = sqrtf(2.0f * gravity * cfg.minBounceApexRows);
+            if (velocityY > -minUpVy) velocityY = -minUpVy;
+          }
+
+          clampSpeedAndSpin(cfg);
           paddleCooldown = 0.015f;
           hitPaddle = true;
           return;
         }
       }
     }
+
+    clampSpeedAndSpin(cfg);
 
     if (ballY > (float)cfg.paddleY + 0.45f) {
       ballY = (float)cfg.paddleY;
@@ -608,6 +653,8 @@ private:
         arr[j].velocityY += jt * ty;
         arr[i].omega -= (2.5f / R) * jt;
         arr[j].omega -= (2.5f / R) * jt;
+        arr[i].clampSpeedAndSpin(cfg);
+        arr[j].clampSpeedAndSpin(cfg);
       }
     }
   }

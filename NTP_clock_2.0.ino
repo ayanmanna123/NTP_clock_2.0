@@ -909,8 +909,8 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
                 <div class='ag-item'><span class='ag-k'>Init Vy</span><b class='ag-v' id='lv-ivy'>-8.5 r/s</b></div>
                 <div class='ag-item'><span class='ag-k'>Wall Rest. e</span><b class='ag-v' id='lv-wdamp'>0.990</b></div>
                 <div class='ag-item'><span class='ag-k'>Tray Rest. e</span><b class='ag-v' id='lv-prest'>1.00</b></div>
-                <div class='ag-item'><span class='ag-k'>Ball Rest. e</span><b class='ag-v' id='lv-brest'>1.00</b></div>
-                <div class='ag-item'><span class='ag-k'>Tray Fric μ</span><b class='ag-v' id='lv-pfric'>0.35</b></div>
+                <div class='ag-item'><span class='ag-k'>Ball Rest. e</span><b class='ag-v' id='lv-brest'>0.90</b></div>
+                <div class='ag-item'><span class='ag-k'>Tray Fric μ</span><b class='ag-v' id='lv-pfric'>0.10</b></div>
                 <div class='ag-item'><span class='ag-k'>Wall Fric μ</span><b class='ag-v' id='lv-wfric'>0.08</b></div>
                 <div class='ag-item'><span class='ag-k'>Blend (AI)</span><b class='ag-v' id='lv-blend'>0%</b></div>
               </div>
@@ -1268,9 +1268,9 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
       setTxt('lv-ivx', parseFloat(data.baseSpeed || 4.2).toFixed(1) + ' c/s');
       setTxt('lv-ivy', parseFloat(data.initVy || -8.5).toFixed(1) + ' r/s');
       setTxt('lv-wdamp', parseFloat(data.wallDamp !== undefined ? data.wallDamp : 0.99).toFixed(3));
-      setTxt('lv-prest', parseFloat(data.paddleRest !== undefined ? data.paddleRest : 1).toFixed(2));
-      setTxt('lv-brest', parseFloat(data.ballRest !== undefined ? data.ballRest : 1).toFixed(2));
-      setTxt('lv-pfric', parseFloat(data.paddleFric !== undefined ? data.paddleFric : 0.35).toFixed(2));
+      setTxt('lv-prest', parseFloat(data.paddleRest !== undefined ? data.paddleRest : 1.00).toFixed(2));
+      setTxt('lv-brest', parseFloat(data.ballRest !== undefined ? data.ballRest : 0.90).toFixed(2));
+      setTxt('lv-pfric', parseFloat(data.paddleFric !== undefined ? data.paddleFric : 0.10).toFixed(2));
       setTxt('lv-wfric', parseFloat(data.wallFric !== undefined ? data.wallFric : 0.08).toFixed(2));
       setTxt('lv-blend', ((typeof data.reboundBlend === 'number') ? data.reboundBlend : 0) + '%');
 
