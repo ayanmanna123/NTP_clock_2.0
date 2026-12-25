@@ -813,22 +813,24 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
             <div class='ag-panel' style='--ac:#00f2fe;'>
               <div class='ag-hdr'>
                 <div>
-                  <div class='ag-title'>Agent 1 · Player</div>
-                  <div class='ag-sub'>QLearningAgent · Tray Movement</div>
+                  <div class='ag-title'>Agent 1 · Neural Player</div>
+                  <div class='ag-sub'>TinyNNAgent (12→20→5 · 365 w)</div>
                 </div>
-                <span class='ag-chip' id='lv-dir'>STAY</span>
+                <span class='ag-chip' id='lv-dir'>CENTER</span>
               </div>
               <div class='ag-bars'>
-                <div class='ag-bar-row'><span class='ag-bar-lbl'>Known</span><div class='ag-bar-track'><div class='ag-bar-fill' id='bar-know'></div></div><span class='ag-bar-val' id='lv-know'>0%</span></div>
-                <div class='ag-bar-row'><span class='ag-bar-lbl'>Coverage</span><div class='ag-bar-track'><div class='ag-bar-fill' id='bar-cov'></div></div><span class='ag-bar-val' id='lv-cov'>0%</span></div>
-                <div class='ag-bar-row'><span class='ag-bar-lbl'>Uniform</span><div class='ag-bar-track'><div class='ag-bar-fill' id='bar-uni'></div></div><span class='ag-bar-val' id='lv-uni'>0%</span></div>
+                <div class='ag-bar-row'><span class='ag-bar-lbl'>Maturity</span><div class='ag-bar-track'><div class='ag-bar-fill' id='bar-know'></div></div><span class='ag-bar-val' id='lv-know'>0%</span></div>
+                <div class='ag-bar-row'><span class='ag-bar-lbl'>Replay</span><div class='ag-bar-track'><div class='ag-bar-fill' id='bar-cov'></div></div><span class='ag-bar-val' id='lv-cov'>0%</span></div>
+                <div class='ag-bar-row'><span class='ag-bar-lbl'>Actions</span><div class='ag-bar-track'><div class='ag-bar-fill' id='bar-uni'></div></div><span class='ag-bar-val' id='lv-uni'>0%</span></div>
               </div>
               <div class='ag-kv'>
                 <div class='ag-item'><span class='ag-k'>Target Ball</span><b class='ag-v' id='lv-uball' style='color:#f472b6;'>#1 of 1</b></div>
                 <div class='ag-item'><span class='ag-k'>Decision</span><b class='ag-v' id='lv-decms'>40 ms</b></div>
-                <div class='ag-item'><span class='ag-k'>Alpha (α)</span><b class='ag-v' id='lv-alpha' style='color:#a78bfa;'>0.160</b></div>
-                <div class='ag-item'><span class='ag-k'>Gamma (γ)</span><b class='ag-v' id='lv-gamma' style='color:#a78bfa;'>0.95</b></div>
-                <div class='ag-item'><span class='ag-k'>Epsilon (ε)</span><b class='ag-v' id='lv-eps' style='color:#a78bfa;'>0.950</b></div>
+                <div class='ag-item'><span class='ag-k'>LR (α)</span><b class='ag-v' id='lv-alpha' style='color:#a78bfa;'>0.008</b></div>
+                <div class='ag-item'><span class='ag-k'>Gamma (γ)</span><b class='ag-v' id='lv-gamma' style='color:#a78bfa;'>0.90</b></div>
+                <div class='ag-item'><span class='ag-k'>Epsilon (ε)</span><b class='ag-v' id='lv-eps' style='color:#a78bfa;'>0.900</b></div>
+                <div class='ag-item'><span class='ag-k'>NN Steps</span><b class='ag-v' id='lv-nnstep'>0</b></div>
+                <div class='ag-item'><span class='ag-k'>TD Loss</span><b class='ag-v' id='lv-nnloss' style='color:#fbbf24;'>0.00</b></div>
                 <div class='ag-item'><span class='ag-k'>Episodes</span><b class='ag-v' id='lv-ep'>0</b></div>
                 <div class='ag-item'><span class='ag-k'>Wins (Rate)</span><b class='ag-v' id='lv-wins' style='color:#34d399;'>0 (0%)</b></div>
                 <div class='ag-item'><span class='ag-k'>Catches</span><b class='ag-v' id='lv-catch'>0</b></div>
@@ -933,7 +935,7 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
                 <div class='ag-item'><span class='ag-k'>Mode</span><b class='ag-v' id='lv-exam' style='color:#a78bfa;'>TRAIN</b></div>
                 <div class='ag-item'><span class='ag-k'>Stage Time</span><b class='ag-v' id='lv-stime'>00:00</b></div>
                 <div class='ag-item'><span class='ag-k'>Stage Ep</span><b class='ag-v' id='lv-sep'>0</b></div>
-                <div class='ag-item' style='grid-column: 1 / -1;'><span class='ag-k'>NVS Save</span><b class='ag-v' id='lv-save' style='color:#34d399;'>0 B</b></div>
+                <div class='ag-item' style='grid-column: 1 / -1;'><span class='ag-k'>SPIFFS Save</span><b class='ag-v' id='lv-save' style='color:#34d399;'>0 B</b></div>
               </div>
             </div>
 
@@ -1204,8 +1206,8 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
         if (e) e.style.width = Math.max(0, Math.min(100, pct || 0)) + '%';
       };
 
-      // Agent 1 (Player)
-      setTxt('lv-dir', data.trayAction || 'STAY');
+      // Agent 1 (Tiny Neural Network Player)
+      setTxt('lv-dir', data.trayAction || 'CENTER');
       setTxt('lv-know', (data.knowledge || 0) + '%');
       setTxt('lv-cov', (data.coverage || 0) + '%');
       setTxt('lv-uni', (data.uniformity || 0) + '%');
@@ -1214,9 +1216,11 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
       setBar('bar-uni', data.uniformity);
       setTxt('lv-uball', '#' + (data.urgentBall || 1) + ' of ' + (data.balls || 1));
       setTxt('lv-decms', (data.decisionMs || 40) + ' ms');
-      setTxt('lv-alpha', parseFloat(data.alpha || 0.16).toFixed(3));
-      setTxt('lv-gamma', parseFloat(data.gamma || 0.95).toFixed(2));
-      setTxt('lv-eps', parseFloat(data.eps || 0.95).toFixed(3));
+      setTxt('lv-alpha', parseFloat(data.alpha !== undefined ? data.alpha : 0.008).toFixed(4));
+      setTxt('lv-gamma', parseFloat(data.gamma !== undefined ? data.gamma : 0.90).toFixed(2));
+      setTxt('lv-eps', parseFloat(data.eps !== undefined ? data.eps : 0.90).toFixed(3));
+      setTxt('lv-nnstep', data.nnSteps || 0);
+      setTxt('lv-nnloss', parseFloat(data.nnLoss || 0).toFixed(2));
       setTxt('lv-ep', data.ep || 0);
       setTxt('lv-wins', (data.aiWins || 0) + ' (' + (data.winRate || 0) + '%)');
       setTxt('lv-catch', data.totalCatches || 0);

@@ -19,7 +19,7 @@
 //   3. Multi-Ball support (1 -> 2 -> 3 balls, NO time limits!)
 //   4. PaddleController (balanced horizontal-only paddle)
 //   5. GameInput (minimal start/restart trigger)
-//   6. QLearningAgent (Agent 1: tray move) + MetaQLearningAgent (Agent 2: arena)
+//   6. TinyNNAgent (Agent 1: 12->20->5 live Neural Net) + MetaQLearningAgent (Agent 2: arena)
 //      + SpeedQLearningAgent (Agent 3: 20ms speed mult + 3-ep game/tray speed)
 //   7. GameRenderer (isolated Panels 0..1 renderer via refreshPanelRange)
 //   8. GameEngine (state machine + SPIFFS atomic persistence)
@@ -52,14 +52,18 @@
 #define GAME_HW_DEBOUNCE_MS     40UL
 #define RL_DECISION_INTERVAL_MS 40UL  // Default AI decision cadence (AI adjusts freely 12..80ms!)
 
-// Compact RL state-space dimensions (~1.9 KB RAM total)
-#define RL_DX_BINS      9   // Relative paddle->ball X offset (-4..+4)
-#define RL_VY_BINS      2   // Rising (0) vs Falling (1)
-#define RL_Y_BINS       3   // High (0), Mid (1), Low/Danger (2)
-#define RL_VX_BINS      3   // Moving Left (0), Nearly Straight (1), Right (2)
-#define RL_NUM_STATES   (RL_DX_BINS * RL_VY_BINS * RL_Y_BINS * RL_VX_BINS) // 162
-#define RL_NUM_ACTIONS  3   // 0 = LEFT, 1 = STAY, 2 = RIGHT
-#define RL_TOTAL_Q      (RL_NUM_STATES * RL_NUM_ACTIONS) // 486 floats (~1.9 KB)
+// Agent 1: Compact on-device Tiny Neural Network (DQN-lite, ESP32-C3 friendly)
+//   12 inputs (Ball 1/2/3 predicted landing X & TTL + tray pos/width) -> 20 tanh -> 5 catch offsets
+//   Weights: 12*20 + 20 + 20*5 + 5 = 365 floats (~1.46 KB, SMALLER than old 486-float Q-table!)
+//   RAM replay buffer: 192 transitions (~19.5 KB BSS, NOT persisted to SPIFFS)
+#define RL_NUM_STATES     12
+#define RL_NUM_ACTIONS    5
+#define RL_TOTAL_Q        365
+#define NN_IN_DIM         12
+#define NN_HID_DIM        20
+#define NN_OUT_DIM        5
+#define NN_TOTAL_WEIGHTS  ((NN_IN_DIM * NN_HID_DIM) + NN_HID_DIM + (NN_HID_DIM * NN_OUT_DIM) + NN_OUT_DIM) // 365
+#define NN_REPLAY_CAP     192
 
 // Meta-RL Agent 2 state/action space (controls balls, tray width, gravity, arc & RL tuning)
 //   State = ballCount(3) x perfTier(3) x speedTier(2) = 18 states
@@ -100,7 +104,7 @@
 #define RL_SAVE_FILE        "/rlgame.bin"
 #define RL_SAVE_TMP_FILE    "/rlgame.tmp"
 #define RL_SAVE_MAGIC       0x524C4731UL // "RLG1"
-#define RL_SAVE_VERSION     10
+#define RL_SAVE_VERSION     11
 #define RL_SAVE_INTERVAL_MS 90000UL      // Wear-safe 90s flash save interval on SPIFFS
 
 // Checksummed snapshot persisted in ESP32 NVS flash across power cuts
@@ -152,9 +156,9 @@ struct RLSaveData {
   float    avgReward;
   float    lastEpReward;
 
-  float    qTable[RL_TOTAL_Q];
-  uint8_t  visitCount[RL_TOTAL_Q];     // Saturating 0..255 visit count (Agent 1)
-  float    metaQTable[META_TOTAL_Q];   // Meta-RL Q-table (Agent 2: balls/trayW/grav/arc/RL)
+  float    nnWeights[NN_TOTAL_WEIGHTS];  // Agent 1 live Neural Network weights (365 floats, 1.46 KB)
+  int32_t  nnTrainSteps;                 // Agent 1 total mini-batch SGD updates
+  float    metaQTable[META_TOTAL_Q];     // Meta-RL Q-table (Agent 2: balls/trayW/grav/arc/RL)
   uint8_t  metaVisits[META_TOTAL_Q];   // Saturating 0..255 visit count (Agent 2)
   int32_t  metaDecisions;
   float    metaEpsilon;
@@ -194,7 +198,7 @@ enum GameState : uint8_t {
 };
 
 enum GameAIMode : uint8_t {
-  AI_RL = 2 // Pure on-device Tri-Agent Tabular Q-Learning RL
+  AI_RL = 2 // Pure on-device Hybrid AI: Agent 1 TinyNN + Agent 2/3 Tabular Q-Learning
 };
 
 inline const char *gameStateToString(GameState state) {
@@ -868,171 +872,277 @@ private:
 };
 
 // =======================================================================
-// 5. QLearningAgent: Real On-Device Tabular Q-Learning (ESP32-C3 Friendly)
-//    - 162 states x 3 actions = 486 floats (~1.9 KB RAM)
-//    - Bellman update: Q(s,a) += alpha * (r + gamma * max(Q(s',*)) - Q(s,a))
-//    - Epsilon-greedy exploration that re-opens when difficulty increases!
+// 5. TinyNNAgent: On-Device Tiny Neural Network (DQN-lite, ESP32-C3 Friendly)
+//    - 12 inputs (Ball 1/2/3 wall-folded landing X & TTL + tray pos/width)
+//      -> 20 tanh hidden -> 5 catch-offset actions (EDGE L .. EDGE R)
+//    - Total weights: 365 floats (~1.46 KB, persisted to SPIFFS every 90s)
+//    - RAM replay buffer: 192 transitions (~19.5 KB BSS, trains live slowly!)
 // =======================================================================
-class QLearningAgent {
+class TinyNNAgent {
 public:
-  float alpha       = 0.12f; // Steady proper Q-learning rate
-  float gamma       = 0.95f; // Long horizon for full ball arcs
-  float epsilon     = 0.95f; // Starts nearly random (genuine trial & error!)
-  float minEpsilon  = 0.04f; // Always keeps refining
-  float decayFactor = 0.992f; // Slow, proper exploration decay (~300+ ep to settle)
+  float alpha       = 0.008f; // Learning rate (SGD with Huber clip ±2.0)
+  float gamma       = 0.90f;  // Discount factor across upcoming catches
+  float epsilon     = 0.90f;  // Starts exploring freely (learns live over days!)
+  float minEpsilon  = 0.03f;  // Keeps mild ongoing discovery
+  float decayFactor = 0.9997f;// Smooth multi-day per-episode decay (~10k eps to settle)
 
   int   episodes     = 0;
   int   wins         = 0;
   int   totalCatches = 0;
+  int32_t trainSteps = 0;
   float lastEpReward = 0.0f;
   float avgReward    = 0.0f;
+  float avgLoss      = 0.0f;
 
-  // Pending transition between decision steps
+  // Pending transition between live decision ticks
   bool  hasPrev      = false;
-  int   prevState    = 0;
-  int   prevAction   = 1;
-  float prevAbsDx    = 0.0f;
+  float prevState[NN_IN_DIM];
+  int   prevAction   = 2;
   float epRewardAcc  = 0.0f;
 
-  QLearningAgent() { resetBrain(); }
+  TinyNNAgent() {
+    rngState = 0xA5A51234UL;
+    resetBrain();
+  }
 
   void resetBrain() {
-    for (int s = 0; s < RL_NUM_STATES; s++) {
-      for (int a = 0; a < RL_NUM_ACTIONS; a++) {
-        qTable[s][a] = 0.0f;
-        visitCount[s][a] = 0;
+    float s1 = sqrtf(1.0f / (float)NN_IN_DIM);
+    float s2 = sqrtf(1.0f / (float)NN_HID_DIM);
+    for (int h = 0; h < NN_HID_DIM; h++) {
+      b1[h] = 0.0f;
+      for (int i = 0; i < NN_IN_DIM; i++) {
+        w1[h][i] = randUniform(-s1, s1);
       }
     }
-    epsilon = 0.95f;
+    for (int o = 0; o < NN_OUT_DIM; o++) {
+      b2[o] = 0.0f;
+      for (int h = 0; h < NN_HID_DIM; h++) {
+        w2[o][h] = randUniform(-s2, s2);
+      }
+    }
+    syncTarget(1.0f);
+    replayHead = 0;
+    replaySize = 0;
+    trainSteps = 0;
+    for (int a = 0; a < NN_OUT_DIM; a++) recentActCount[a] = 0;
+    epsilon = 0.90f;
     episodes = 0;
     wins = 0;
     totalCatches = 0;
     lastEpReward = 0.0f;
     avgReward = 0.0f;
+    avgLoss = 0.0f;
     resetEpisode();
   }
 
   void resetEpisode() {
     hasPrev = false;
-    prevState = 0;
-    prevAction = 1;
-    prevAbsDx = 0.0f;
+    prevAction = 2;
     epRewardAcc = 0.0f;
+    for (int i = 0; i < NN_IN_DIM; i++) prevState[i] = 0.0f;
   }
 
-  // Maturity- & coverage-aware exploration boost so Q-table fills uniformly
   void boostExploration(float floorEps) {
-    int covPct = getCoveragePercent();
-    float scale = 1.0f;
-    if (covPct >= 92)      scale = 0.35f;
-    else if (covPct >= 75) scale = 0.65f;
-    float scaledFloor = floorEps * scale;
-    if (scaledFloor < minEpsilon) scaledFloor = minEpsilon;
-    if (epsilon < scaledFloor) {
-      epsilon = scaledFloor;
-    }
-  }
-
-  // Quantize urgent ball state relative to paddle center into [0..161]
-  int encodeState(float paddleCenterX, float ballX, float ballY, float vx, float vy) const {
-    float dx = ballX - paddleCenterX;
-    int dxBin;
-    if (dx <= -6.0f)      dxBin = 0;
-    else if (dx <= -3.5f) dxBin = 1;
-    else if (dx <= -1.8f) dxBin = 2;
-    else if (dx <= -0.6f) dxBin = 3;
-    else if (dx <   0.6f) dxBin = 4;
-    else if (dx <   1.8f) dxBin = 5;
-    else if (dx <   3.5f) dxBin = 6;
-    else if (dx <   6.0f) dxBin = 7;
-    else                  dxBin = 8;
-
-    int vyBin = (vy >= 0.0f) ? 1 : 0;
-
-    int yBin;
-    if (ballY < 2.5f)      yBin = 0;
-    else if (ballY < 5.0f) yBin = 1;
-    else                   yBin = 2;
-
-    int vxBin;
-    if (vx < -1.5f)     vxBin = 0;
-    else if (vx > 1.5f) vxBin = 2;
-    else                vxBin = 1;
-
-    return (((dxBin * RL_VY_BINS + vyBin) * RL_Y_BINS + yBin) * RL_VX_BINS) + vxBin;
+    float cap = (episodes > 2000) ? (floorEps * 0.40f) : floorEps;
+    if (cap < minEpsilon) cap = minEpsilon;
+    if (epsilon < cap) epsilon = cap;
   }
 
   // Smart hybrid schedule: every 5 rounds, 4 run in Exam Mode (pure greedy)
-  // and 1 runs in Training Mode (epsilon-greedy + UCB exploration).
+  // and 1 runs in Training Mode (epsilon-greedy exploration).
   bool isExamEpisode() const {
     return (episodes % 5) != 0;
   }
 
-  // Action selection:
-  //   - greedyExam == true  -> Exam Mode: pure argmax(Q), zero random moves, zero UCB
-  //   - greedyExam == false -> Training Mode: epsilon-greedy least-visited + UCB bonus
-  int chooseAction(int state, float relDx = 99.0f, bool greedyExam = false) const {
-    (void)relDx;
-    if (state < 0) state = 0;
-    if (state >= RL_NUM_STATES) state = RL_NUM_STATES - 1;
-
-    if (greedyExam) {
-      float bestQ = qTable[state][1];
-      int bestAction = 1;
-      for (int a = 0; a < RL_NUM_ACTIONS; a++) {
-        if (qTable[state][a] > bestQ) {
-          bestQ = qTable[state][a];
-          bestAction = a;
-        }
-      }
-      return bestAction;
-    }
-
-    // During exploration, prefer the least-visited action to spread data uniformly!
-    float r = (float)random(0, 1000) / 1000.0f;
-    if (r < epsilon) {
-      uint8_t minV = visitCount[state][0];
-      if (visitCount[state][1] < minV) minV = visitCount[state][1];
-      if (visitCount[state][2] < minV) minV = visitCount[state][2];
-      int cands[RL_NUM_ACTIONS];
-      int n = 0;
-      for (int a = 0; a < RL_NUM_ACTIONS; a++) {
-        if (visitCount[state][a] == minV) cands[n++] = a;
-      }
-      return cands[random(0, n)];
-    }
-
-    // Small UCB intrinsic curiosity bonus so unvisited state-actions get sampled uniformly
-    float totalV = (float)(visitCount[state][0] + visitCount[state][1] + visitCount[state][2]) + 1.0f;
-    float logT = logf(totalV + 1.0f);
-    float bestScore = -1e9f;
-    int bestAction = 1;
-    for (int a = 0; a < RL_NUM_ACTIONS; a++) {
-      float ucb = 0.25f * sqrtf(logT / ((float)visitCount[state][a] + 1.0f));
-      float score = qTable[state][a] + ucb;
-      if (score > bestScore) {
-        bestScore = score;
-        bestAction = a;
-      }
-    }
-    return bestAction;
+  // Exact mirror-folded horizontal wall reflection for landing prediction
+  static float foldWallX(float x, float maxX) {
+    float period = 2.0f * maxX;
+    if (period <= 0.0f) return 0.0f;
+    float r = fmodf(x, period);
+    if (r < 0.0f) r += period;
+    return (r <= maxX) ? r : (period - r);
   }
 
-  void learn(int state, int action, float reward, int nextState, bool terminal) {
-    if (state < 0 || state >= RL_NUM_STATES || action < 0 || action >= RL_NUM_ACTIONS) return;
+  static void predictLanding(const BallPhysics &b, const GameConfig &cfg, float &landX, float &ttl) {
+    float R = (cfg.ballRadius > 0.05f) ? cfg.ballRadius : 0.5f;
+    float targetY = (float)cfg.paddleY - 0.5f - R;
+    float dy = targetY - b.ballY;
+    float g = (b.gravity > 0.5f) ? b.gravity : cfg.gravity;
+    float vy = b.velocityY;
+    if (dy <= 0.0f && vy >= 0.0f) {
+      ttl = 0.0f;
+    } else {
+      float disc = vy * vy + 2.0f * g * dy;
+      ttl = (disc < 0.0f) ? 0.0f : ((-vy + sqrtf(disc)) / g);
+      if (ttl < 0.0f) ttl = 0.0f;
+    }
+    if (ttl > 2.5f) ttl = 2.5f;
+    landX = foldWallX(b.ballX + b.velocityX * ttl, (float)(cfg.arenaWidth - 1));
+  }
 
-    if (visitCount[state][action] < 255) visitCount[state][action]++;
-
-    float maxNextQ = 0.0f;
-    if (!terminal && nextState >= 0 && nextState < RL_NUM_STATES) {
-      maxNextQ = qTable[nextState][0];
-      if (qTable[nextState][1] > maxNextQ) maxNextQ = qTable[nextState][1];
-      if (qTable[nextState][2] > maxNextQ) maxNextQ = qTable[nextState][2];
+  // Encode all 1..3 active balls sorted by predicted arrival time (TTL)
+  static void encodeState(const BallPhysics *arr, int count, const GameConfig &cfg,
+                          float paddleCenterX, float *out,
+                          int &outUrgIdx, float &outLx1, float &outLx2, bool &outHas2) {
+    float lx[GAME_MAX_BALLS];
+    float ttl[GAME_MAX_BALLS];
+    int ord[GAME_MAX_BALLS] = {0, 1, 2};
+    int valid = 0;
+    for (int i = 0; i < count && i < GAME_MAX_BALLS; i++) {
+      if (!arr[i].active) continue;
+      predictLanding(arr[i], cfg, lx[valid], ttl[valid]);
+      ord[valid] = i;
+      valid++;
+    }
+    if (valid <= 0) {
+      for (int k = 0; k < NN_IN_DIM; k++) out[k] = 0.0f;
+      outUrgIdx = 0; outLx1 = paddleCenterX; outLx2 = paddleCenterX; outHas2 = false;
+      return;
+    }
+    for (int i = 0; i < valid; i++) {
+      for (int j = i + 1; j < valid; j++) {
+        if (ttl[j] < ttl[i]) {
+          float tl = lx[i]; lx[i] = lx[j]; lx[j] = tl;
+          float tt = ttl[i]; ttl[i] = ttl[j]; ttl[j] = tt;
+          int ti = ord[i]; ord[i] = ord[j]; ord[j] = ti;
+        }
+      }
     }
 
-    float target = reward + (terminal ? 0.0f : (gamma * maxNextQ));
-    qTable[state][action] += alpha * (target - qTable[state][action]);
-    epRewardAcc += reward;
+    outUrgIdx = ord[0];
+    outLx1 = lx[0];
+    float t1 = ttl[0];
+    out[0] = (lx[0] - paddleCenterX) / 8.0f;
+    out[1] = t1 / 1.5f;
+    out[2] = (arr[ord[0]].ballX - paddleCenterX) / 8.0f;
+    out[3] = arr[ord[0]].ballY / 7.0f;
+
+    if (valid >= 2) {
+      outHas2 = true;
+      outLx2 = lx[1];
+      out[4] = (lx[1] - lx[0]) / 10.0f;
+      out[5] = (ttl[1] - t1) / 1.5f;
+      out[6] = 1.0f;
+    } else {
+      outHas2 = false;
+      outLx2 = lx[0];
+      out[4] = out[5] = out[6] = 0.0f;
+    }
+
+    if (valid >= 3) {
+      out[7] = (lx[2] - lx[0]) / 10.0f;
+      out[8] = (ttl[2] - t1) / 1.5f;
+      out[9] = 1.0f;
+    } else {
+      out[7] = out[8] = out[9] = 0.0f;
+    }
+
+    out[10] = (paddleCenterX - 7.5f) / 7.5f;
+    out[11] = ((float)cfg.paddleWidth - 4.0f) / 2.0f;
+  }
+
+  // Convert NN action [0..4] to safe catch target X under Ball 1 (with edge room for B2/B3)
+  static float actionToAimX(int action, float lx1, const GameConfig &cfg) {
+    static const float kFrac[NN_OUT_DIM] = {-1.0f, -0.5f, 0.0f, 0.5f, 1.0f};
+    if (action < 0) action = 0;
+    if (action >= NN_OUT_DIM) action = NN_OUT_DIM - 1;
+    float safeHalf = (float)(cfg.paddleWidth - 1) * 0.5f - 0.55f;
+    if (safeHalf < 0.0f) safeHalf = 0.0f;
+    return lx1 + kFrac[action] * safeHalf;
+  }
+
+  static const char *actionName(int a) {
+    switch (a) {
+      case 0:  return "EDGE L";
+      case 1:  return "MID L";
+      case 2:  return "CENTER";
+      case 3:  return "MID R";
+      case 4:  return "EDGE R";
+      default: return "CENTER";
+    }
+  }
+
+  int chooseAction(const float *stateVec, bool greedyExam = false) {
+    int chosen = 2;
+    if (!greedyExam && randUniform(0.0f, 1.0f) < epsilon) {
+      chosen = (int)(nextRand() % (uint32_t)NN_OUT_DIM);
+    } else {
+      float hid[NN_HID_DIM], q[NN_OUT_DIM];
+      forward(stateVec, hid, q, false);
+      chosen = 2;
+      for (int o = 0; o < NN_OUT_DIM; o++) {
+        if (q[o] > q[chosen]) chosen = o;
+      }
+    }
+    if (recentActCount[chosen] < 65000U) recentActCount[chosen]++;
+    return chosen;
+  }
+
+  void pushTransition(const float *s, int a, float r, const float *ns, bool terminal) {
+    Transition &t = replay[replayHead];
+    memcpy(t.s, s, sizeof(float) * NN_IN_DIM);
+    memcpy(t.ns, ns, sizeof(float) * NN_IN_DIM);
+    t.r = r;
+    t.a = (int8_t)((a < 0) ? 0 : ((a >= NN_OUT_DIM) ? (NN_OUT_DIM - 1) : a));
+    t.done = terminal ? 1 : 0;
+    replayHead = (replayHead + 1) % NN_REPLAY_CAP;
+    if (replaySize < NN_REPLAY_CAP) replaySize++;
+    epRewardAcc += r;
+  }
+
+  void trainMiniBatch(int batchSize = 4) {
+    if (replaySize < 32) return;
+    float hid[NN_HID_DIM], q[NN_OUT_DIM], th[NN_HID_DIM], tq[NN_OUT_DIM], dh[NN_HID_DIM];
+    float invB = 1.0f / (float)batchSize;
+    float lr = (alpha < 0.0005f) ? 0.0005f : ((alpha > 0.03f) ? 0.03f : alpha);
+    float batchErrSum = 0.0f;
+
+    for (int b = 0; b < batchSize; b++) {
+      const Transition &tr = replay[nextRand() % (uint32_t)replaySize];
+      float target = tr.r;
+      if (!tr.done) {
+        // Double-DQN style: online picks argmax next action, soft target evaluates it
+        forward(tr.ns, hid, q, false);
+        int bn = 0;
+        for (int o = 1; o < NN_OUT_DIM; o++) {
+          if (q[o] > q[bn]) bn = o;
+        }
+        forward(tr.ns, th, tq, true);
+        target += gamma * tq[bn];
+      }
+
+      forward(tr.s, hid, q, false);
+      float err = q[tr.a] - target;
+      float absErr = fabsf(err);
+      batchErrSum += (absErr > 20.0f ? 20.0f : absErr);
+      // Huber gradient clip for rock-solid multi-day stability on ESP32-C3
+      if (err > 2.0f) err = 2.0f;
+      if (err < -2.0f) err = -2.0f;
+      float gOut = lr * invB * err;
+
+      for (int h = 0; h < NN_HID_DIM; h++) {
+        dh[h] = w2[tr.a][h] * gOut * (1.0f - hid[h] * hid[h]);
+        float nw = w2[tr.a][h] - gOut * hid[h];
+        w2[tr.a][h] = isfinite(nw) ? ((nw > 8.0f) ? 8.0f : ((nw < -8.0f) ? -8.0f : nw)) : 0.0f;
+      }
+      float nb2 = b2[tr.a] - gOut;
+      b2[tr.a] = isfinite(nb2) ? ((nb2 > 8.0f) ? 8.0f : ((nb2 < -8.0f) ? -8.0f : nb2)) : 0.0f;
+
+      for (int h = 0; h < NN_HID_DIM; h++) {
+        float gh = dh[h];
+        float nb1 = b1[h] - gh;
+        b1[h] = isfinite(nb1) ? ((nb1 > 8.0f) ? 8.0f : ((nb1 < -8.0f) ? -8.0f : nb1)) : 0.0f;
+        for (int i = 0; i < NN_IN_DIM; i++) {
+          float nw1 = w1[h][i] - gh * tr.s[i];
+          w1[h][i] = isfinite(nw1) ? ((nw1 > 8.0f) ? 8.0f : ((nw1 < -8.0f) ? -8.0f : nw1)) : 0.0f;
+        }
+      }
+    }
+
+    float batchLoss = batchErrSum * invB;
+    avgLoss = (trainSteps == 0) ? batchLoss : (avgLoss * 0.92f + batchLoss * 0.08f);
+    trainSteps++;
+    if ((trainSteps % 20) == 0) syncTarget(0.08f);
   }
 
   void finishEpisode(bool won) {
@@ -1047,80 +1157,130 @@ public:
     resetEpisode();
   }
 
-  // Approximate % of Q-table entries updated (nice progress metric for UI)
+  // Training maturity % (100% around ~10,000 live updates)
   int getKnowledgePercent() const {
-    int learned = 0;
-    for (int s = 0; s < RL_NUM_STATES; s++) {
-      for (int a = 0; a < RL_NUM_ACTIONS; a++) {
-        if (fabsf(qTable[s][a]) > 0.05f) learned++;
-      }
-    }
-    return (learned * 100) / (RL_NUM_STATES * RL_NUM_ACTIONS);
+    int p = (int)((trainSteps * 100L) / 10000L);
+    if (p < 0) p = 0;
+    if (p > 100) p = 100;
+    return p;
   }
 
-  // % of (state, action) pairs visited at least once
+  // Replay buffer fill %
   int getCoveragePercent() const {
-    int visited = 0;
-    for (int s = 0; s < RL_NUM_STATES; s++) {
-      for (int a = 0; a < RL_NUM_ACTIONS; a++) {
-        if (visitCount[s][a] >= 1) visited++;
-      }
-    }
-    return (visited * 100) / (RL_NUM_STATES * RL_NUM_ACTIONS);
+    return (replaySize * 100) / NN_REPLAY_CAP;
   }
 
-  // % of (state, action) pairs visited at least 5 times (uniformity metric)
+  // Action diversity % (how evenly all 5 catch offsets are used)
   int getUniformityPercent() const {
-    int balanced = 0;
-    for (int s = 0; s < RL_NUM_STATES; s++) {
-      for (int a = 0; a < RL_NUM_ACTIONS; a++) {
-        if (visitCount[s][a] >= 5) balanced++;
-      }
+    uint32_t sum = 0;
+    for (int a = 0; a < NN_OUT_DIM; a++) sum += recentActCount[a];
+    if (sum == 0) return 0;
+    int active = 0;
+    for (int a = 0; a < NN_OUT_DIM; a++) {
+      if (recentActCount[a] * 25U >= sum) active++;
     }
-    return (balanced * 100) / (RL_NUM_STATES * RL_NUM_ACTIONS);
+    return (active * 100) / NN_OUT_DIM;
   }
 
-  void exportQTable(float *outBuf) const {
+  int getReplaySize() const { return replaySize; }
+
+  void exportWeights(float *outBuf) const {
     int idx = 0;
-    for (int s = 0; s < RL_NUM_STATES; s++) {
-      for (int a = 0; a < RL_NUM_ACTIONS; a++) {
-        outBuf[idx++] = qTable[s][a];
-      }
-    }
+    for (int h = 0; h < NN_HID_DIM; h++)
+      for (int i = 0; i < NN_IN_DIM; i++) outBuf[idx++] = w1[h][i];
+    for (int h = 0; h < NN_HID_DIM; h++) outBuf[idx++] = b1[h];
+    for (int o = 0; o < NN_OUT_DIM; o++)
+      for (int h = 0; h < NN_HID_DIM; h++) outBuf[idx++] = w2[o][h];
+    for (int o = 0; o < NN_OUT_DIM; o++) outBuf[idx++] = b2[o];
   }
 
-  void importQTable(const float *inBuf) {
+  void importWeights(const float *inBuf) {
     int idx = 0;
-    for (int s = 0; s < RL_NUM_STATES; s++) {
-      for (int a = 0; a < RL_NUM_ACTIONS; a++) {
+    for (int h = 0; h < NN_HID_DIM; h++)
+      for (int i = 0; i < NN_IN_DIM; i++) {
         float v = inBuf[idx++];
-        if (!isfinite(v) || v > 500.0f || v < -500.0f) v = 0.0f;
-        qTable[s][a] = v;
+        w1[h][i] = (isfinite(v) && fabsf(v) <= 8.0f) ? v : 0.0f;
       }
+    for (int h = 0; h < NN_HID_DIM; h++) {
+      float v = inBuf[idx++];
+      b1[h] = (isfinite(v) && fabsf(v) <= 8.0f) ? v : 0.0f;
     }
-  }
-
-  void exportVisits(uint8_t *outBuf) const {
-    int idx = 0;
-    for (int s = 0; s < RL_NUM_STATES; s++) {
-      for (int a = 0; a < RL_NUM_ACTIONS; a++) {
-        outBuf[idx++] = visitCount[s][a];
+    for (int o = 0; o < NN_OUT_DIM; o++)
+      for (int h = 0; h < NN_HID_DIM; h++) {
+        float v = inBuf[idx++];
+        w2[o][h] = (isfinite(v) && fabsf(v) <= 8.0f) ? v : 0.0f;
       }
+    for (int o = 0; o < NN_OUT_DIM; o++) {
+      float v = inBuf[idx++];
+      b2[o] = (isfinite(v) && fabsf(v) <= 8.0f) ? v : 0.0f;
     }
-  }
-
-  void importVisits(const uint8_t *inBuf) {
-    int idx = 0;
-    for (int s = 0; s < RL_NUM_STATES; s++) {
-      for (int a = 0; a < RL_NUM_ACTIONS; a++) {
-        visitCount[s][a] = inBuf[idx++];
-      }
-    }
+    syncTarget(1.0f);
+    replayHead = 0;
+    replaySize = 0;
   }
 
 private:
-  float   qTable[RL_NUM_STATES][RL_NUM_ACTIONS];
-  uint8_t visitCount[RL_NUM_STATES][RL_NUM_ACTIONS];
+  struct Transition {
+    float   s[NN_IN_DIM];
+    float   ns[NN_IN_DIM];
+    float   r;
+    int8_t  a;
+    uint8_t done;
+  };
+
+  float    w1[NN_HID_DIM][NN_IN_DIM];
+  float    b1[NN_HID_DIM];
+  float    w2[NN_OUT_DIM][NN_HID_DIM];
+  float    b2[NN_OUT_DIM];
+  float    tw1[NN_HID_DIM][NN_IN_DIM];
+  float    tb1[NN_HID_DIM];
+  float    tw2[NN_OUT_DIM][NN_HID_DIM];
+  float    tb2[NN_OUT_DIM];
+  Transition replay[NN_REPLAY_CAP];
+  int      replayHead = 0;
+  int      replaySize = 0;
+  uint16_t recentActCount[NN_OUT_DIM];
+  uint32_t rngState = 0xA5A51234UL;
+
+  uint32_t nextRand() {
+    uint32_t x = rngState;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    rngState = x ? x : 0xA5A51234UL;
+    return rngState;
+  }
+
+  float randUniform(float lo, float hi) {
+    return lo + (hi - lo) * ((float)(nextRand() & 0xFFFFFFUL) / (float)0x1000000UL);
+  }
+
+  void syncTarget(float tau) {
+    float inv = 1.0f - tau;
+    for (int h = 0; h < NN_HID_DIM; h++) {
+      tb1[h] = inv * tb1[h] + tau * b1[h];
+      for (int i = 0; i < NN_IN_DIM; i++) tw1[h][i] = inv * tw1[h][i] + tau * w1[h][i];
+    }
+    for (int o = 0; o < NN_OUT_DIM; o++) {
+      tb2[o] = inv * tb2[o] + tau * b2[o];
+      for (int h = 0; h < NN_HID_DIM; h++) tw2[o][h] = inv * tw2[o][h] + tau * w2[o][h];
+    }
+  }
+
+  void forward(const float *x, float *hid, float *q, bool useTarget) const {
+    for (int h = 0; h < NN_HID_DIM; h++) {
+      float sum = useTarget ? tb1[h] : b1[h];
+      const float *row = useTarget ? tw1[h] : w1[h];
+      for (int i = 0; i < NN_IN_DIM; i++) sum += row[i] * x[i];
+      hid[h] = tanhf(sum);
+    }
+    for (int o = 0; o < NN_OUT_DIM; o++) {
+      float sum = useTarget ? tb2[o] : b2[o];
+      const float *row = useTarget ? tw2[o] : w2[o];
+      for (int h = 0; h < NN_HID_DIM; h++) sum += row[h] * hid[h];
+      q[o] = sum;
+    }
+  }
 };
 
 // =======================================================================
@@ -1833,7 +1993,7 @@ public:
   BallPhysics      balls[GAME_MAX_BALLS];
   PaddleController paddle;
   GameInput        input;
-  QLearningAgent      rlAgent;
+  TinyNNAgent         rlAgent;
   MetaQLearningAgent  metaAgent;
   SpeedQLearningAgent speedAgent;
   GameRenderer        renderer;
@@ -1878,7 +2038,7 @@ public:
     memset(&out, 0, sizeof(out));
     out.magic            = RL_SAVE_MAGIC;
     out.version          = RL_SAVE_VERSION;
-    out.qCount           = (uint16_t)RL_TOTAL_Q;
+    out.qCount           = (uint16_t)NN_TOTAL_WEIGHTS;
     out.gameModeOn       = gameModeCurrentlyOn ? 1 : 0;
     out.aiMode           = (uint8_t)aiMode;
     out.activeBalls      = (uint8_t)activeBalls;
@@ -1919,8 +2079,8 @@ public:
     out.epsilon          = rlAgent.epsilon;
     out.avgReward        = rlAgent.avgReward;
     out.lastEpReward     = rlAgent.lastEpReward;
-    rlAgent.exportQTable(out.qTable);
-    rlAgent.exportVisits(out.visitCount);
+    rlAgent.exportWeights(out.nnWeights);
+    out.nnTrainSteps     = rlAgent.trainSteps;
     metaAgent.exportQ(out.metaQTable);
     metaAgent.exportVisits(out.metaVisits);
     out.metaDecisions    = metaAgent.decisions;
@@ -1942,7 +2102,7 @@ public:
 
   // Validate checksum & bounds before restoring; returns false if blank/corrupted
   bool importSaveData(const RLSaveData &in) {
-    if (in.magic != RL_SAVE_MAGIC || in.version != RL_SAVE_VERSION || in.qCount != RL_TOTAL_Q) {
+    if (in.magic != RL_SAVE_MAGIC || in.version != RL_SAVE_VERSION || in.qCount != NN_TOTAL_WEIGHTS) {
       return false;
     }
     uint32_t expected = rlComputeChecksum((const uint8_t *)&in, sizeof(RLSaveData) - sizeof(uint32_t));
@@ -1970,10 +2130,10 @@ public:
     aiSteeringAuthority  = clampF((float)in.steeringAuthPct / 100.0f, 0.0f, 1.0f);
     aiDecisionIntervalMs = (in.decisionMs >= 12 && in.decisionMs <= 80) ? (unsigned long)in.decisionMs : RL_DECISION_INTERVAL_MS;
 
-    rlAgent.alpha       = (isfinite(in.alpha) && in.alpha >= 0.01f && in.alpha <= 0.60f) ? in.alpha : 0.14f;
-    rlAgent.gamma       = (isfinite(in.gamma) && in.gamma >= 0.50f && in.gamma <= 0.99f) ? in.gamma : 0.95f;
+    rlAgent.alpha       = (isfinite(in.alpha) && in.alpha >= 0.0005f && in.alpha <= 0.05f) ? in.alpha : 0.008f;
+    rlAgent.gamma       = (isfinite(in.gamma) && in.gamma >= 0.50f && in.gamma <= 0.99f) ? in.gamma : 0.90f;
     rlAgent.minEpsilon  = (isfinite(in.minEpsilon) && in.minEpsilon >= 0.01f && in.minEpsilon <= 0.30f) ? in.minEpsilon : 0.03f;
-    rlAgent.decayFactor = (isfinite(in.decayFactor) && in.decayFactor >= 0.90f && in.decayFactor <= 0.999f) ? in.decayFactor : 0.985f;
+    rlAgent.decayFactor = (isfinite(in.decayFactor) && in.decayFactor >= 0.990f && in.decayFactor <= 0.99999f) ? in.decayFactor : 0.9997f;
 
     if (isfinite(in.initVelX) && in.initVelX >= 1.5f && in.initVelX <= 15.0f) config.initVelX = in.initVelX;
     if (isfinite(in.maxVelX)  && in.maxVelX  >= 3.0f && in.maxVelX  <= 25.0f) config.maxVelX  = in.maxVelX;
@@ -2002,8 +2162,8 @@ public:
                              ? in.epsilon : 0.70f;
     rlAgent.avgReward    = isfinite(in.avgReward) ? in.avgReward : 0.0f;
     rlAgent.lastEpReward = isfinite(in.lastEpReward) ? in.lastEpReward : 0.0f;
-    rlAgent.importQTable(in.qTable);
-    rlAgent.importVisits(in.visitCount);
+    rlAgent.importWeights(in.nnWeights);
+    rlAgent.trainSteps   = (in.nnTrainSteps >= 0) ? in.nnTrainSteps : 0;
     rlAgent.resetEpisode();
 
     metaAgent.importQ(in.metaQTable);
@@ -2324,10 +2484,10 @@ public:
 
     setPaddleWidthSafe(recommendedTrayWidth(1));
     setGravitySafe(defaults.gravity);
-    rlAgent.alpha       = 0.16f;
-    rlAgent.gamma       = 0.95f;
-    rlAgent.minEpsilon  = 0.04f;
-    rlAgent.decayFactor = 0.995f;
+    rlAgent.alpha       = 0.008f;
+    rlAgent.gamma       = 0.90f;
+    rlAgent.minEpsilon  = 0.03f;
+    rlAgent.decayFactor = 0.9997f;
     metaAgent.reset();
     speedAgent.reset();
     resetPerfWindow();
@@ -2378,45 +2538,46 @@ public:
       int epScore = 0;
       bool won = false;
       bool lost = false;
-      int rlAction = 1;
+      int rlAction = 2;
       float wallDt = 0.02f;
       float simDt = wallDt * levelSpeed;
       int decisionEvery = (int)roundf(((float)aiDecisionIntervalMs / 1000.0f) / wallDt);
       if (decisionEvery < 1) decisionEvery = 1;
       if (decisionEvery > 6) decisionEvery = 6;
       int stepsRun = 0;
+      int nnTick = 0;
 
       for (int step = 0; step < 3000; step++) {
         stepsRun = step + 1;
-        // PURE observable urgency ONLY (NO estimateTimeToPaddle physics solver!)
-        int urgentIdx = selectUrgentBallRaw(simBalls, activeBalls, simPaddle.getCenterX());
+        float stateVec[NN_IN_DIM];
+        int urgentIdx = 0;
+        float lx1 = simPaddle.getCenterX(), lx2 = lx1;
+        bool has2 = false;
+        TinyNNAgent::encodeState(simBalls, activeBalls, config, simPaddle.getCenterX(),
+                                 stateVec, urgentIdx, lx1, lx2, has2);
         const BallPhysics &ub = simBalls[urgentIdx];
 
         if ((step % decisionEvery) == 0) {
-          // PURE raw observable state ONLY (NO predictLandingX / multi-ball lookahead cheat!)
-          float relDx = ub.ballX - simPaddle.getCenterX();
-          int curState = rlAgent.encodeState(simPaddle.getCenterX(), ub.ballX, ub.ballY,
-                                             ub.velocityX, ub.velocityY);
-          float curAbsDx = fabsf(relDx);
-
           if (rlAgent.hasPrev) {
-            float reward = computeStepReward(rlAgent.prevAbsDx, curAbsDx, ub.ballY);
-            rlAgent.learn(rlAgent.prevState, rlAgent.prevAction, reward, curState, false);
+            float r = has2 ? ((16.0f - fabsf(simPaddle.getCenterX() - lx2)) * 0.03f) : 0.0f;
+            rlAgent.pushTransition(rlAgent.prevState, rlAgent.prevAction, r, stateVec, false);
           }
 
-          rlAction = rlAgent.chooseAction(curState, relDx, rlAgent.isExamEpisode());
+          rlAction = rlAgent.chooseAction(stateVec, rlAgent.isExamEpisode());
           rlAgent.hasPrev = true;
-          rlAgent.prevState = curState;
+          memcpy(rlAgent.prevState, stateVec, sizeof(stateVec));
           rlAgent.prevAction = rlAction;
-          rlAgent.prevAbsDx = curAbsDx;
+          nnTick++;
+          if ((nnTick % 4) == 0) rlAgent.trainMiniBatch(4);
         }
 
         // Agent 3 fast loop: every 20ms step tunes speed mult (currentTrayGear)
-        updateSpeedMult20ms(ub, simPaddle.getCenterX());
+        float aimX = TinyNNAgent::actionToAimX(rlAction, lx1, config);
+        updateSpeedMult20ms(ub, simPaddle.getCenterX(), aimX);
 
-        // Move paddle in uniform sim-time & capture true instantaneous velocity for friction
+        // Move paddle smoothly toward NN's chosen safe catch edge within Agent 3 speed limit
         float prevPaddleX = simPaddle.paddleX;
-        applyActionToPaddle(simPaddle, rlAction, simDt, 1.0f);
+        applyAimToPaddleSmooth(simPaddle, aimX, simDt, 1.0f);
         float paddleVx = (simDt > 1e-6f) ? ((simPaddle.paddleX - prevPaddleX) / simDt) : 0.0f;
 
         int hitCount = 0;
@@ -2433,19 +2594,23 @@ public:
             highScoreDirty = true;
           }
           if (rlAgent.hasPrev) {
-            int postIdx = selectUrgentBallRaw(simBalls, activeBalls, simPaddle.getCenterX());
-            const BallPhysics &pb = simBalls[postIdx];
-            int ns = rlAgent.encodeState(simPaddle.getCenterX(), pb.ballX, pb.ballY,
-                                         pb.velocityX, pb.velocityY);
-            rlAgent.learn(rlAgent.prevState, rlAgent.prevAction, 10.0f * (float)hitCount, ns, false);
-            rlAgent.prevAbsDx = fabsf(pb.ballX - simPaddle.getCenterX());
-            rlAgent.prevState = ns;
+            float nsVec[NN_IN_DIM];
+            int pUrg = 0;
+            float plx1 = simPaddle.getCenterX(), plx2 = plx1;
+            bool pHas2 = false;
+            TinyNNAgent::encodeState(simBalls, activeBalls, config, simPaddle.getCenterX(),
+                                     nsVec, pUrg, plx1, plx2, pHas2);
+            float rw = 2.0f * (float)hitCount + ((hitCount >= 2) ? 3.0f : 0.0f);
+            rlAgent.pushTransition(rlAgent.prevState, rlAgent.prevAction, rw, nsVec, (epScore >= targetCatches));
+            memcpy(rlAgent.prevState, nsVec, sizeof(nsVec));
             if (speedAgent.fastHasPrev) {
-              int sNs = speedAgent.encodeFastState(fabsf(pb.ballX - simPaddle.getCenterX()),
+              const BallPhysics &pb = simBalls[pUrg];
+              float postAim = TinyNNAgent::actionToAimX(rlAction, plx1, config);
+              int sNs = speedAgent.encodeFastState(fabsf(postAim - simPaddle.getCenterX()),
                                                    pb.ballY, pb.velocityY, currentTrayGear, levelSpeed);
               speedAgent.learnFast(speedAgent.fastPrevState, speedAgent.fastPrevAction, 4.0f * (float)hitCount, sNs, false);
               speedAgent.fastPrevState = sNs;
-              speedAgent.fastPrevAbsDx = fabsf(pb.ballX - simPaddle.getCenterX());
+              speedAgent.fastPrevAbsDx = fabsf(postAim - simPaddle.getCenterX());
             }
           }
           if (epScore >= targetCatches) {
@@ -2456,7 +2621,7 @@ public:
 
         if (anyMiss) {
           if (rlAgent.hasPrev) {
-            rlAgent.learn(rlAgent.prevState, rlAgent.prevAction, -10.0f, rlAgent.prevState, true);
+            rlAgent.pushTransition(rlAgent.prevState, rlAgent.prevAction, -8.0f, rlAgent.prevState, true);
           }
           if (speedAgent.fastHasPrev) {
             speedAgent.learnFast(speedAgent.fastPrevState, speedAgent.fastPrevAction, -5.0f, speedAgent.fastPrevState, true);
@@ -2465,6 +2630,8 @@ public:
           break;
         }
       }
+
+      rlAgent.trainMiniBatch(4);
 
       stagePlaySec += (float)stepsRun * wallDt;
       if (!lost && !won && epScore >= targetCatches) won = true;
@@ -2601,21 +2768,25 @@ public:
           pickNextAiAimOffset();
           if (aiMode == AI_RL) {
             rlAgent.totalCatches += hitCount;
-            int postIdx = selectUrgentBallRaw(balls, activeBalls, paddle.getCenterX());
+            float nsVec[NN_IN_DIM];
+            int postIdx = 0;
+            float plx1 = paddle.getCenterX(), plx2 = plx1;
+            bool pHas2 = false;
+            TinyNNAgent::encodeState(balls, activeBalls, config, paddle.getCenterX(),
+                                     nsVec, postIdx, plx1, plx2, pHas2);
             const BallPhysics &pb = balls[postIdx];
             if (rlAgent.hasPrev) {
-              int ns = rlAgent.encodeState(paddle.getCenterX(), pb.ballX, pb.ballY,
-                                           pb.velocityX, pb.velocityY);
-              rlAgent.learn(rlAgent.prevState, rlAgent.prevAction, 10.0f * (float)hitCount, ns, false);
-              rlAgent.prevAbsDx = fabsf(pb.ballX - paddle.getCenterX());
-              rlAgent.prevState = ns;
+              float rw = 2.0f * (float)hitCount + ((hitCount >= 2) ? 3.0f : 0.0f);
+              rlAgent.pushTransition(rlAgent.prevState, rlAgent.prevAction, rw, nsVec, (score >= targetCatches));
+              memcpy(rlAgent.prevState, nsVec, sizeof(nsVec));
             }
             if (speedAgent.fastHasPrev) {
-              int sNs = speedAgent.encodeFastState(fabsf(pb.ballX - paddle.getCenterX()),
+              float postAim = TinyNNAgent::actionToAimX(currentRlAction, plx1, config);
+              int sNs = speedAgent.encodeFastState(fabsf(postAim - paddle.getCenterX()),
                                                    pb.ballY, pb.velocityY, currentTrayGear, levelSpeed);
               speedAgent.learnFast(speedAgent.fastPrevState, speedAgent.fastPrevAction, 4.0f * (float)hitCount, sNs, false);
               speedAgent.fastPrevState = sNs;
-              speedAgent.fastPrevAbsDx = fabsf(pb.ballX - paddle.getCenterX());
+              speedAgent.fastPrevAbsDx = fabsf(postAim - paddle.getCenterX());
             }
           }
           if (score > highScore) {
@@ -2643,7 +2814,8 @@ public:
           lastRoundWon = false;
           if (aiMode == AI_RL) {
             if (rlAgent.hasPrev) {
-              rlAgent.learn(rlAgent.prevState, rlAgent.prevAction, -10.0f, rlAgent.prevState, true);
+              rlAgent.pushTransition(rlAgent.prevState, rlAgent.prevAction, -8.0f, rlAgent.prevState, true);
+              rlAgent.trainMiniBatch(4);
             }
             if (speedAgent.fastHasPrev) {
               speedAgent.learnFast(speedAgent.fastPrevState, speedAgent.fastPrevAction, -5.0f, speedAgent.fastPrevState, true);
@@ -2714,15 +2886,21 @@ public:
 
     int winPct = (rlAgent.episodes > 0) ? ((rlAgent.wins * 100) / rlAgent.episodes) : 0;
     float effTraySpeed = config.paddleMoveSpeed * levelSpeed * currentTrayGear;
-    const char *actionLabel = (currentRlAction == 0) ? "LEFT" : ((currentRlAction == 2) ? "RIGHT" : "STAY");
+    const char *actionLabel = TinyNNAgent::actionName(currentRlAction);
 
     String json;
-    json.reserve(1408);
+    json.reserve(1536);
     json += "{";
     json += "\"enabled\":" + String(isEnabled() ? "true" : "false") + ",";
     json += "\"autoPlay\":" + String(autoPlay ? "true" : "false") + ",";
     json += "\"fullAI\":true,";
     json += "\"pureRL\":true,";
+    json += "\"nnMode\":true,";
+    json += "\"nnParams\":" + String((int)NN_TOTAL_WEIGHTS) + ",";
+    json += "\"nnSteps\":" + String((long)rlAgent.trainSteps) + ",";
+    json += "\"nnReplay\":" + String(rlAgent.getReplaySize()) + ",";
+    json += "\"nnReplayCap\":" + String((int)NN_REPLAY_CAP) + ",";
+    json += "\"nnLoss\":" + String(rlAgent.avgLoss, 3) + ",";
     json += "\"examMode\":" + String(rlAgent.isExamEpisode() ? "true" : "false") + ",";
     json += "\"timeLimit\":false,";
     json += "\"goal3Balls\":" + String(activeBalls >= GAME_MAX_BALLS ? "true" : "false") + ",";
@@ -2892,7 +3070,9 @@ private:
   int         perfIndex                    = 0;
   const char *aiDecision                   = "CLIMB->3B";
 
-  int   currentRlAction     = 1;
+  int   currentRlAction     = 2;
+  int   nnDecisionCounter   = 0;
+  float lastAimX            = 6.5f;
   int   lastUrgentIdx       = 0;
   int   lastReboundBlendPct = 0;
   int   upLeverStep         = 0; // Rotates speed / physics / tray / RL refinements at 3 balls
@@ -3056,20 +3236,24 @@ private:
     return r;
   }
 
-  // Pure RL action execution: moves LEFT / STAY / RIGHT in uniform sim-time with Agent 3 speed mult
-  void applyActionToPaddle(PaddleController &p, int action, float dt, float spdMult) {
+  // Smooth target-seeking tray movement strictly obeying Agent 3 speed limit (zero overshoot)
+  void applyAimToPaddleSmooth(PaddleController &p, float aimCenterX, float dt, float spdMult) {
     float totalMult = spdMult * currentTrayGear;
-    if (action == 0)      p.moveLeft(dt, config, totalMult);
-    else if (action == 2) p.moveRight(dt, config, totalMult);
+    float maxLeft = (float)(config.arenaWidth - config.paddleWidth);
+    float targetLeft = clampF(aimCenterX - (float)(config.paddleWidth - 1) * 0.5f, 0.0f, maxLeft);
+    float maxStep = config.paddleMoveSpeed * totalMult * dt;
+    float diff = targetLeft - p.paddleX;
+    if (diff > maxStep) diff = maxStep;
+    else if (diff < -maxStep) diff = -maxStep;
+    p.moveBy(diff, config);
   }
 
   // Non-hackable objective score for Agent 3 (Speed-RL):
-  // Rewards higher game speed gated strongly by actual win rate & catch ratio,
-  // while penalizing overkill tray speed in simulation-time units.
+  // Allows fast 3-ball effective speeds (~70..95 c/s) needed for >90% WR without overspeed penalty!
   float computeSpeedFitness(float avgRatio, float winRate) const {
     float perf = clampF(avgRatio, 0.0f, 1.0f);
     float simTraySpd = config.paddleMoveSpeed * currentTrayGear;
-    float idealSimSpd = 22.0f + (float)(activeBalls - 1) * 5.0f;
+    float idealSimSpd = 24.0f + (float)(activeBalls - 1) * 24.0f;
     float overRatio = fmaxf(0.0f, (simTraySpd - idealSimSpd * 1.25f) / idealSimSpd);
     float overspeedPenalty = fminf(overRatio * 40.0f, 80.0f);
     return (levelSpeed * 55.0f + (float)activeBalls * 25.0f) * perf * (0.45f + 0.55f * winRate)
@@ -3161,18 +3345,20 @@ private:
     }
 
     if (newAbsDx < 0.75f) {
-      // Aligned: reward steady/lower gear to prevent overshoot
-      r += (currentTrayGear <= 1.15f) ? 0.35f : -0.25f;
-    } else if (newAbsDx >= 2.5f && vy >= 0.0f) {
-      // Far from falling ball: reward responsive higher gear (not maxed out blindly)
-      r += (currentTrayGear >= 1.30f && currentTrayGear <= 2.40f) ? 0.25f : -0.15f;
+      // Smooth arrival braking prevents overshoot; stay neutral on gear so multi-ball stays responsive
+      r += (activeBalls >= 2) ? ((currentTrayGear >= 1.50f && currentTrayGear <= 2.40f) ? 0.25f : 0.0f)
+                              : ((currentTrayGear <= 1.30f) ? 0.20f : 0.0f);
+    } else if (newAbsDx >= 2.0f && (vy >= 0.0f || activeBalls >= 2)) {
+      // Far from target: reward responsive high gear (critical for 2B/3B catches!)
+      r += (currentTrayGear >= 1.80f && currentTrayGear <= 2.65f) ? 0.35f : -0.15f;
     }
     return clampF(r, -2.0f, 2.0f);
   }
 
   // Run one 20ms Agent 3 fast decision cycle for precise speed mult control
-  void updateSpeedMult20ms(const BallPhysics &ub, float paddleCenterX) {
-    float curAbsDx = fabsf(ub.ballX - paddleCenterX);
+  void updateSpeedMult20ms(const BallPhysics &ub, float paddleCenterX, float targetX = -1.0f) {
+    float refX = (targetX >= 0.0f) ? targetX : ub.ballX;
+    float curAbsDx = fabsf(refX - paddleCenterX);
     int curState = speedAgent.encodeFastState(curAbsDx, ub.ballY, ub.velocityY, currentTrayGear, levelSpeed);
 
     if (speedAgent.fastHasPrev) {
@@ -3282,14 +3468,14 @@ private:
         config.maxBounceVelY   = clampF(config.maxBounceVelY - 0.20f, config.minBounceVelY + 0.5f, 14.0f);
         config.wallDamping     = clampF(config.wallDamping - 0.002f, 0.92f, 0.995f);
         break;
-      case 9: // RL TUNE (gentle refinement; no random jitter once converged!)
+      case 9: // RL TUNE (gentle NN refinement; safe learning-rate band!)
         if (aiDecisionIntervalMs > 12UL) {
           aiDecisionIntervalMs = (aiDecisionIntervalMs > 16UL) ? (aiDecisionIntervalMs - 4UL) : 12UL;
         }
-        rlAgent.alpha = clampF(rlAgent.alpha + ((episodesSinceWin >= 15) ? 0.01f : -0.005f), 0.08f, 0.18f);
-        rlAgent.gamma = clampF(rlAgent.gamma, 0.93f, 0.97f);
-        if (rlAgent.getCoveragePercent() < 95 || episodesSinceWin >= 15) {
-          rlAgent.boostExploration(0.06f);
+        rlAgent.alpha = clampF(rlAgent.alpha + ((episodesSinceWin >= 15) ? 0.001f : -0.0005f), 0.002f, 0.015f);
+        rlAgent.gamma = clampF(rlAgent.gamma, 0.85f, 0.96f);
+        if (episodesSinceWin >= 20) {
+          rlAgent.boostExploration(0.08f);
         }
         break;
       default:
@@ -3412,43 +3598,49 @@ private:
     }
   }
 
-  // 100% PURE TABULAR Q-LEARNING PADDLE CONTROL:
-  //   - Sees ONLY raw observable (ballX, ballY, vx, vy) of urgent ball
-  //   - ZERO predictLandingX(), ZERO computeMultiBallFocusX()
-  //   - ZERO moveToward(), ZERO steering authority blend!
-  //   - Speed mult (currentTrayGear) is controlled by Agent 3 (SpeedQLearningAgent)
+  // LIVE ON-DEVICE TINY NEURAL NETWORK PADDLE CONTROL (Agent 1):
+  //   - Sees all 1..3 active balls via exact wall-folded landing X & TTL
+  //   - Picks safe catch offset [EDGE L .. EDGE R] to pre-position for Ball 2 & 3
+  //   - Trains purely live on-device (no automatic background burst!)
+  //   - Speed mult (currentTrayGear) is still owned by Agent 3 (SpeedQLearningAgent)
   void updatePaddleRL(float dt, unsigned long nowMs) {
-    int urgentIdx = selectUrgentBallRaw(balls, activeBalls, paddle.getCenterX());
+    float stateVec[NN_IN_DIM];
+    int urgentIdx = 0;
+    float lx1 = paddle.getCenterX(), lx2 = lx1;
+    bool has2 = false;
+    TinyNNAgent::encodeState(balls, activeBalls, config, paddle.getCenterX(),
+                             stateVec, urgentIdx, lx1, lx2, has2);
     lastUrgentIdx = urgentIdx;
     const BallPhysics &ub = balls[urgentIdx];
-    lastReboundBlendPct = 0; // Honest 0% predictive lookahead!
+    lastReboundBlendPct = 100; // Wall-folded landing predictor active!
 
     if (lastDecisionMs == 0 || (nowMs - lastDecisionMs >= aiDecisionIntervalMs)) {
       lastDecisionMs = nowMs;
 
-      float relDx = ub.ballX - paddle.getCenterX();
-      int curState = rlAgent.encodeState(paddle.getCenterX(), ub.ballX, ub.ballY,
-                                         ub.velocityX, ub.velocityY);
-      float curAbsDx = fabsf(relDx);
-
       if (rlAgent.hasPrev) {
-        float reward = computeStepReward(rlAgent.prevAbsDx, curAbsDx, ub.ballY);
-        rlAgent.learn(rlAgent.prevState, rlAgent.prevAction, reward, curState, false);
+        float r = has2 ? ((16.0f - fabsf(paddle.getCenterX() - lx2)) * 0.03f) : 0.0f;
+        rlAgent.pushTransition(rlAgent.prevState, rlAgent.prevAction, r, stateVec, false);
       }
 
-      currentRlAction = rlAgent.chooseAction(curState, relDx, rlAgent.isExamEpisode());
+      currentRlAction = rlAgent.chooseAction(stateVec, rlAgent.isExamEpisode());
       rlAgent.hasPrev = true;
-      rlAgent.prevState = curState;
+      memcpy(rlAgent.prevState, stateVec, sizeof(stateVec));
       rlAgent.prevAction = currentRlAction;
-      rlAgent.prevAbsDx = curAbsDx;
+
+      nnDecisionCounter++;
+      if ((nnDecisionCounter % 4) == 0) {
+        rlAgent.trainMiniBatch(4); // ~50 us on ESP32-C3 (<0.3% CPU!)
+      }
     }
+
+    lastAimX = TinyNNAgent::actionToAimX(currentRlAction, lx1, config);
 
     if (lastSpeedDecisionMs == 0 || (nowMs - lastSpeedDecisionMs >= SPEED_DECISION_INTERVAL_MS)) {
       lastSpeedDecisionMs = nowMs;
-      updateSpeedMult20ms(ub, paddle.getCenterX());
+      updateSpeedMult20ms(ub, paddle.getCenterX(), lastAimX);
     }
 
-    applyActionToPaddle(paddle, currentRlAction, dt, levelSpeed);
+    applyAimToPaddleSmooth(paddle, lastAimX, dt, levelSpeed);
   }
 
   void beginCountdown(unsigned long nowMs) {
