@@ -129,6 +129,20 @@ function TimelineChart({ title, subtitle, accentBg = "bg-[#C4F041]", accentText 
               viewBox={`0 0 ${chartW} ${chartH}`}
               className="h-auto w-full select-none overflow-visible"
               onMouseLeave={() => setHoverIdx(null)}
+              onTouchStart={(e) => {
+                if (!e.touches[0]) return
+                const rect = e.currentTarget.getBoundingClientRect()
+                const relX = ((e.touches[0].clientX - rect.left) / rect.width) * chartW
+                const ratio = Math.max(0, Math.min(1, (relX - padL) / innerW))
+                setHoverIdx(Math.round(ratio * (data.length - 1)))
+              }}
+              onTouchMove={(e) => {
+                if (!e.touches[0]) return
+                const rect = e.currentTarget.getBoundingClientRect()
+                const relX = ((e.touches[0].clientX - rect.left) / rect.width) * chartW
+                const ratio = Math.max(0, Math.min(1, (relX - padL) / innerW))
+                setHoverIdx(Math.round(ratio * (data.length - 1)))
+              }}
               onMouseMove={(e) => {
                 const rect = e.currentTarget.getBoundingClientRect()
                 const relX = ((e.clientX - rect.left) / rect.width) * chartW
@@ -307,7 +321,7 @@ export function AnalyticsSection({
   const dbOnline = Boolean(backendHealth?.mongoConnected)
 
   return (
-    <section id="analytics" className="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:py-24">
+    <section id="analytics" className="mx-auto max-w-6xl px-3 py-14 sm:px-6 sm:py-16 lg:py-24">
       <div className="mb-8 flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
         <div>
           <p className="font-hand text-2xl sm:text-3xl font-bold text-[#4F8CFF]">
@@ -372,7 +386,7 @@ export function AnalyticsSection({
 
         <CardContent className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <form onSubmit={handleApplyUrl} className="flex min-w-[240px] flex-1 gap-2">
+            <form onSubmit={handleApplyUrl} className="flex w-full min-w-0 gap-2 sm:min-w-[240px] sm:flex-1">
               <Input
                 value={draftUrl}
                 onChange={(e) => setDraftUrl(e.target.value)}

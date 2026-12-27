@@ -296,7 +296,7 @@ export function FeatureTourSection({ onJumpToStudio }) {
                         </div>
                       </div>
 
-                      <div className="ml-auto w-[86%] rounded-2xl border border-black/12 bg-white/95 px-4 py-3 shadow-md">
+                      <div className="ml-auto w-full rounded-2xl border border-black/12 bg-white/95 px-4 py-3 shadow-md sm:w-[86%]">
                         <div className="flex items-center justify-between text-[11px]">
                           <span className="font-bold text-[#111111]">Wi-Fi Endpoint Ready</span>
                           <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold text-[#111111]">
@@ -374,8 +374,8 @@ export function ArchitectureSection() {
                   <span className={`rounded-lg px-2.5 py-1 font-mono text-xs font-bold text-[#111111] ${p.color}`}>
                     {p.esp}
                   </span>
-                  <span className="font-mono text-xs text-white/50">──────▶</span>
-                  <span className="text-xs font-bold text-white">{p.max}</span>
+                  <span className="hidden font-mono text-xs text-white/50 sm:inline">──────▶</span>
+                  <span className="text-right text-xs font-bold text-white">{p.max}</span>
                 </div>
               ))}
               <div className="mt-2 rounded-2xl border border-[#C4F041]/25 bg-[#C4F041]/10 p-3.5 text-[11px] leading-relaxed text-[#E5F7B0]">
@@ -409,7 +409,7 @@ export function ArchitectureSection() {
                     <span className="rounded-md bg-[#111111] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#C4F041]">
                       {ep.method}
                     </span>
-                    <code className="font-mono text-xs font-bold text-[#111111]">{ep.path}</code>
+                    <code className="break-all font-mono text-xs font-bold text-[#111111] sm:break-normal">{ep.path}</code>
                   </div>
                   <p className="text-[11px] text-[#5C5C56] sm:text-right">{ep.desc}</p>
                 </div>

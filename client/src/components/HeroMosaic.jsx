@@ -133,26 +133,26 @@ export function HeroMosaic({ statusLabel, isConnected }) {
         {/* 4 Corner Handles + Labels (kept cleanly inside viewport) */}
         <div className="pointer-events-none absolute inset-0 z-10">
           <div className="absolute -left-px -top-px -translate-x-1/2 -translate-y-1/2">
-            <div className="size-2.5 bg-[#111111]" />
-            <span className="absolute bottom-4 left-3 whitespace-nowrap font-mono text-[10px] font-bold tracking-widest text-[#111111] uppercase sm:bottom-5 sm:left-4">
+            <div className="size-2 bg-[#111111] sm:size-2.5" />
+            <span className="absolute bottom-3 left-2.5 whitespace-nowrap font-mono text-[9px] font-bold tracking-wider text-[#111111] uppercase sm:bottom-5 sm:left-4 sm:text-[10px] sm:tracking-widest">
               NTP Sync
             </span>
           </div>
           <div className="absolute -right-px -top-px translate-x-1/2 -translate-y-1/2">
-            <div className="size-2.5 bg-[#111111]" />
-            <span className="absolute bottom-4 right-3 whitespace-nowrap font-mono text-[10px] font-bold tracking-widest text-[#111111] uppercase sm:bottom-5 sm:right-4">
+            <div className="size-2 bg-[#111111] sm:size-2.5" />
+            <span className="absolute bottom-3 right-2.5 whitespace-nowrap font-mono text-[9px] font-bold tracking-wider text-[#111111] uppercase sm:bottom-5 sm:right-4 sm:text-[10px] sm:tracking-widest">
               Live Matrix
             </span>
           </div>
           <div className="absolute -bottom-px -right-px translate-x-1/2 translate-y-1/2">
-            <div className="size-2.5 bg-[#111111]" />
-            <span className="absolute right-3 top-4 whitespace-nowrap font-mono text-[10px] font-bold tracking-widest text-[#111111] uppercase sm:right-4 sm:top-5">
+            <div className="size-2 bg-[#111111] sm:size-2.5" />
+            <span className="absolute right-2.5 top-3 whitespace-nowrap font-mono text-[9px] font-bold tracking-wider text-[#111111] uppercase sm:right-4 sm:top-5 sm:text-[10px] sm:tracking-widest">
               {isConnected && statusLabel ? statusLabel : "Tri-Agent RL"}
             </span>
           </div>
           <div className="absolute -bottom-px -left-px -translate-x-1/2 translate-y-1/2">
-            <div className="size-2.5 bg-[#111111]" />
-            <span className="absolute left-3 top-4 whitespace-nowrap font-mono text-[10px] font-bold tracking-widest text-[#111111] uppercase sm:left-4 sm:top-5">
+            <div className="size-2 bg-[#111111] sm:size-2.5" />
+            <span className="absolute left-2.5 top-3 whitespace-nowrap font-mono text-[9px] font-bold tracking-wider text-[#111111] uppercase sm:left-4 sm:top-5 sm:text-[10px] sm:tracking-widest">
               Wi-Fi Control
             </span>
           </div>

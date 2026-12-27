@@ -68,7 +68,7 @@ export function ConnectDialog({
             <label htmlFor="esp-url-input" className="text-xs font-bold text-[#111111]">
               ESP32 Local Address
             </label>
-            <div className="flex gap-2">
+            <div className="flex flex-col gap-2 sm:flex-row">
               <Input
                 id="esp-url-input"
                 value={draftUrl}

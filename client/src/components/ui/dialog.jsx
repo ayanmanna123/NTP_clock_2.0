@@ -38,7 +38,7 @@ function DialogContent({ className, children, showClose = true, ...props }) {
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         className={cn(
-          "fixed left-1/2 top-1/2 z-50 w-[min(92vw,480px)] -translate-x-1/2 -translate-y-1/2 rounded-3xl border border-black/15 bg-[#F5F5F0] p-6 shadow-[0_32px_70px_-20px_rgba(17,17,17,0.35)] outline-none",
+          "fixed left-1/2 top-1/2 z-50 max-h-[90svh] w-[min(92vw,480px)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-3xl border border-black/15 bg-[#F5F5F0] p-5 shadow-[0_32px_70px_-20px_rgba(17,17,17,0.35)] outline-none sm:p-6",
           className
         )}
         {...props}

@@ -226,7 +226,7 @@ export function HolidaysManager({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3 items-end">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:items-end">
                 <div>
                   <label className="text-[11px] font-bold text-[#111111]">Year</label>
                   <Input
@@ -427,12 +427,12 @@ export function HolidaysManager({
                         : "border-black/8 bg-[#F8F8F4]"
                     }`}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
                       <span className="shrink-0 rounded-lg bg-[#FF7A2F] px-2 py-0.5 font-mono text-[10px] font-bold text-[#111111]">
                         {formatDayMonth(b.day, b.month)}
                       </span>
                       <span className="truncate font-bold text-[#111111]">{b.name}</span>
-                      <span className="shrink-0 font-mono text-[10px] text-[#5C5C56]">
+                      <span className="hidden shrink-0 font-mono text-[10px] text-[#5C5C56] sm:inline">
                         {b.inDays === 0 ? "TODAY!" : `in ${b.inDays}d`}
                       </span>
                     </div>

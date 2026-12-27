@@ -67,21 +67,23 @@ function MeterRow({ label, pct, barClass = "bg-[#C4F041]", rightText }) {
 
 function KV({ label, value, valueClass = "text-[#111111]" }) {
   return (
-    <div className="flex items-center justify-between gap-2 rounded-xl border border-black/8 bg-[#F8F8F4] px-3 py-2 text-[11px]">
-      <span className="font-semibold text-[#5C5C56] whitespace-nowrap">{label}</span>
-      <span className={`font-mono font-bold truncate ${valueClass}`}>{value}</span>
+    <div className="flex min-w-0 items-center justify-between gap-2 rounded-xl border border-black/8 bg-[#F8F8F4] px-2.5 py-2 text-[11px] sm:px-3">
+      <span className="shrink-0 font-semibold text-[#5C5C56]">{label}</span>
+      <span className={`min-w-0 truncate font-mono font-bold text-right ${valueClass}`}>{value}</span>
     </div>
   )
 }
 
 function StatTile({ label, value, sub, bg = "bg-[#F8F8F4]" }) {
   return (
-    <div className={`rounded-2xl border border-black/12 ${bg} p-3 text-center`}>
-      <p className="text-[10px] font-bold tracking-wider text-[#111111]/65 uppercase">{label}</p>
-      <p className="mt-0.5 font-mono text-lg sm:text-xl font-extrabold leading-tight text-[#111111]">
+    <div className={`min-w-0 rounded-2xl border border-black/12 ${bg} p-2.5 text-center sm:p-3`}>
+      <p className="text-[9.5px] sm:text-[10px] font-bold tracking-wider text-[#111111]/65 uppercase">
+        {label}
+      </p>
+      <p className="mt-0.5 truncate font-mono text-base sm:text-xl font-extrabold leading-tight text-[#111111]">
         {value}
       </p>
-      {sub ? <p className="mt-0.5 font-mono text-[10px] text-[#111111]/60">{sub}</p> : null}
+      {sub ? <p className="mt-0.5 truncate font-mono text-[10px] text-[#111111]/60">{sub}</p> : null}
     </div>
   )
 }

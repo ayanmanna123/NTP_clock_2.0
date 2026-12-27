@@ -392,8 +392,8 @@ export function ControlStudio({
               </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-4">
-              <div className="rounded-2xl border border-black/12 bg-[#111111] px-5 py-6 text-center">
-                <p className="font-mono text-4xl sm:text-5xl font-bold tracking-wider text-[#C4F041]">
+              <div className="rounded-2xl border border-black/12 bg-[#111111] px-3 py-5 text-center sm:px-5 sm:py-6">
+                <p className="font-mono text-3xl sm:text-5xl font-bold tracking-wider text-[#C4F041]">
                   {formatStopwatch(stopwatch.elapsed)}
                 </p>
                 <p className="mt-2 font-mono text-[10px] tracking-widest text-white/50 uppercase">
@@ -652,7 +652,7 @@ export function ControlStudio({
                   </p>
                 </div>
               </div>
-              <div className="flex flex-wrap gap-6 font-mono text-xs">
+              <div className="grid w-full grid-cols-2 gap-4 font-mono text-xs sm:flex sm:w-auto sm:flex-wrap sm:gap-6">
                 <div>
                   <span className="block text-[10px] text-white/50">INET RX</span>
                   <span className="font-bold text-[#C4F041]">

@@ -623,16 +623,16 @@ export default function App() {
       )}
 
       {/* Floating Pill Navbar (Loopsii signature) */}
-      <header className="fixed left-0 right-0 top-4 z-40 px-4">
-        <nav className="mx-auto flex max-w-5xl items-center justify-between gap-2 rounded-full border border-black/14 bg-[#F5F5F0]/85 px-3 py-2 backdrop-blur-md loop-shadow-pill">
-          <a href="#top" className="flex items-center gap-2 pl-1">
+      <header className="fixed left-0 right-0 top-3 z-40 px-3 sm:top-4 sm:px-4">
+        <nav className="mx-auto flex max-w-5xl items-center justify-between gap-2 rounded-full border border-black/14 bg-[#F5F5F0]/90 px-2.5 py-2 backdrop-blur-md loop-shadow-pill sm:px-3">
+          <a href="#top" className="flex shrink-0 items-center gap-2 pl-0.5 sm:pl-1">
             <BrandMark size="sm" />
             <span className="text-sm font-extrabold tracking-tight text-[#111111]">
               ChronoLoop
             </span>
           </a>
 
-          <div className="hidden items-center gap-1 md:flex">
+          <div className="hidden items-center gap-0.5 lg:flex">
             {[
               { href: "#studio", label: "Live Studio" },
               { href: "#analytics", label: "Timeline" },
@@ -644,14 +644,14 @@ export default function App() {
               <a
                 key={link.href}
                 href={link.href}
-                className="rounded-full px-3 py-1.5 text-xs font-semibold text-[#4E4E49] transition-colors hover:bg-black/5 hover:text-[#111111]"
+                className="whitespace-nowrap rounded-full px-3 py-1.5 text-xs font-semibold text-[#4E4E49] transition-colors hover:bg-black/5 hover:text-[#111111]"
               >
                 {link.label}
               </a>
             ))}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => setConnectOpen(true)}
@@ -667,25 +667,26 @@ export default function App() {
             </button>
             <Button
               onClick={() => setConnectOpen(true)}
-              className="h-8 rounded-full border border-black/15 bg-[#C4F041] px-4 text-xs font-extrabold text-[#111111] hover:bg-[#B4E22E]"
+              className="h-8 rounded-full border border-black/15 bg-[#C4F041] px-3 text-xs font-extrabold text-[#111111] hover:bg-[#B4E22E] sm:px-4"
             >
               {isConnected ? <Wifi className="size-3.5" /> : <WifiOff className="size-3.5" />}
-              {isConnected ? "Connected" : "Connect ESP32"}
+              <span>{isConnected ? "Connected" : "Connect"}</span>
+              {!isConnected && <span className="hidden sm:inline">&nbsp;ESP32</span>}
             </Button>
             <button
               type="button"
               aria-label="Toggle Menu"
               onClick={() => setMobileMenuOpen((v) => !v)}
-              className="inline-flex size-8 items-center justify-center rounded-full border border-black/12 bg-white md:hidden"
+              className="inline-flex size-8 items-center justify-center rounded-full border border-black/12 bg-white lg:hidden"
             >
               {mobileMenuOpen ? <X className="size-4" /> : <Menu className="size-4" />}
             </button>
           </div>
         </nav>
 
-        {/* Mobile dropdown */}
+        {/* Mobile & Tablet dropdown */}
         {mobileMenuOpen && (
-          <div className="mx-auto mt-2 flex max-w-sm flex-col gap-1 rounded-3xl border border-black/14 bg-white p-3 loop-shadow md:hidden">
+          <div className="mx-auto mt-2 flex max-w-sm flex-col gap-1 rounded-3xl border border-black/14 bg-white p-3 loop-shadow lg:hidden">
             {[
               { href: "#studio", label: "Live Studio" },
               { href: "#analytics", label: "Timeline" },
@@ -735,7 +736,7 @@ export default function App() {
               meet your desk&apos;s smartest timepiece
             </p>
 
-            <h1 className="mt-1 text-4xl sm:text-5xl lg:text-[4.15rem] font-extrabold tracking-[-0.045em] leading-[0.98] text-[#111111]">
+            <h1 className="mt-1 text-[2.15rem] sm:text-5xl lg:text-[4.15rem] font-extrabold tracking-[-0.045em] leading-[1.02] sm:leading-[0.98] text-[#111111]">
               Your ESP32 clock,
               <br />
               now in{" "}
@@ -783,7 +784,7 @@ export default function App() {
         <MarqueeBanner />
 
         {/* LIVE ESP32 CONTROL STUDIO */}
-        <section id="studio" className="mx-auto max-w-6xl px-4 py-20 sm:px-6 lg:py-24">
+        <section id="studio" className="mx-auto max-w-6xl px-3 py-14 sm:px-6 sm:py-20 lg:py-24">
           <div className="mb-10 flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
             <div>
               <p className="font-hand text-2xl sm:text-3xl font-bold text-[#FF7A2F]">
