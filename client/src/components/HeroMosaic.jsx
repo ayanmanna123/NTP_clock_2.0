@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react"
 import { RotateCw } from "lucide-react"
 
 // Clean geometric SVG path primitives (100x100 viewBox)
@@ -117,16 +116,9 @@ const MOBILE_TILES = [
 ]
 
 export function HeroMosaic({ statusLabel, isConnected }) {
-  const [revealed, setRevealed] = useState(false)
-
-  useEffect(() => {
-    const id = requestAnimationFrame(() => setRevealed(true))
-    return () => cancelAnimationFrame(id)
-  }, [])
-
   return (
     <div
-      className="relative mx-auto mt-6 w-full px-2 pb-2 sm:mt-8 sm:px-10"
+      className="relative mx-auto mt-6 w-full px-4 pb-2 sm:mt-8 sm:px-10"
       style={{ maxWidth: "min(1260px, 165vh)" }}
     >
       <div className="relative">
@@ -138,41 +130,36 @@ export function HeroMosaic({ statusLabel, isConnected }) {
           <div className="absolute inset-y-0 -right-px w-px bg-black/14" />
         </div>
 
-        {/* 4 Corner Handles + Labels */}
+        {/* 4 Corner Handles + Labels (kept cleanly inside viewport) */}
         <div className="pointer-events-none absolute inset-0 z-10">
           <div className="absolute -left-px -top-px -translate-x-1/2 -translate-y-1/2">
             <div className="size-2.5 bg-[#111111]" />
-            <span className="absolute bottom-4 left-3 whitespace-nowrap font-mono text-[10px] font-bold tracking-widest text-[#111111] uppercase sm:bottom-5 sm:left-auto sm:right-4">
+            <span className="absolute bottom-4 left-3 whitespace-nowrap font-mono text-[10px] font-bold tracking-widest text-[#111111] uppercase sm:bottom-5 sm:left-4">
               NTP Sync
             </span>
           </div>
           <div className="absolute -right-px -top-px translate-x-1/2 -translate-y-1/2">
             <div className="size-2.5 bg-[#111111]" />
-            <span className="absolute bottom-4 right-3 whitespace-nowrap font-mono text-[10px] font-bold tracking-widest text-[#111111] uppercase sm:bottom-5 sm:left-4 sm:right-auto">
+            <span className="absolute bottom-4 right-3 whitespace-nowrap font-mono text-[10px] font-bold tracking-widest text-[#111111] uppercase sm:bottom-5 sm:right-4">
               Live Matrix
             </span>
           </div>
           <div className="absolute -bottom-px -right-px translate-x-1/2 translate-y-1/2">
             <div className="size-2.5 bg-[#111111]" />
-            <span className="absolute right-3 top-4 whitespace-nowrap font-mono text-[10px] font-bold tracking-widest text-[#111111] uppercase sm:left-4 sm:right-auto sm:top-5">
+            <span className="absolute right-3 top-4 whitespace-nowrap font-mono text-[10px] font-bold tracking-widest text-[#111111] uppercase sm:right-4 sm:top-5">
               {isConnected && statusLabel ? statusLabel : "Tri-Agent RL"}
             </span>
           </div>
           <div className="absolute -bottom-px -left-px -translate-x-1/2 translate-y-1/2">
             <div className="size-2.5 bg-[#111111]" />
-            <span className="absolute left-3 top-4 whitespace-nowrap font-mono text-[10px] font-bold tracking-widest text-[#111111] uppercase sm:left-auto sm:right-4 sm:top-5">
+            <span className="absolute left-3 top-4 whitespace-nowrap font-mono text-[10px] font-bold tracking-widest text-[#111111] uppercase sm:left-4 sm:top-5">
               Wi-Fi Control
             </span>
           </div>
         </div>
 
-        {/* Center-out clip-path reveal container */}
-        <div
-          className="relative overflow-hidden transition-[clip-path] duration-1000 ease-[cubic-bezier(0.22,1,0.36,1)]"
-          style={{
-            clipPath: revealed ? "inset(0px 0% 0px 0%)" : "inset(0px 44% 0px 44%)",
-          }}
-        >
+        {/* Static geometric mosaic container */}
+        <div className="relative overflow-hidden">
           {/* Desktop 21x3 grid */}
           <div
             className="hidden sm:grid w-full"
@@ -185,12 +172,8 @@ export function HeroMosaic({ statusLabel, isConnected }) {
             {TILES.map((t, i) => (
               <div
                 key={i}
-                className="hero-mosaic-cell group relative h-full w-full transition-transform duration-300 hover:z-10 hover:scale-105"
-                style={{
-                  gridArea: `${t.row} / ${t.col}`,
-                  "--drift": `${t.drift}px`,
-                  "--delay": `${t.delay}s`,
-                }}
+                className="relative h-full w-full"
+                style={{ gridArea: `${t.row} / ${t.col}` }}
               >
                 <svg
                   className="block h-full w-full"
@@ -206,13 +189,13 @@ export function HeroMosaic({ statusLabel, isConnected }) {
               </div>
             ))}
 
-            {/* Central Coral Rotating Emblem (2 / 11) */}
+            {/* Central Coral Emblem (2 / 11) */}
             <div
               className="flex h-full w-full items-center justify-center rounded-full bg-[#F08A68]"
               style={{ gridArea: "2 / 11" }}
             >
               <RotateCw
-                className="size-[42%] text-[#111111] animate-orbit"
+                className="size-[42%] text-[#111111]"
                 strokeWidth={3.2}
                 aria-hidden="true"
               />
@@ -252,7 +235,7 @@ export function HeroMosaic({ statusLabel, isConnected }) {
               style={{ gridArea: "2 / 5" }}
             >
               <RotateCw
-                className="size-[44%] text-[#111111] animate-orbit"
+                className="size-[44%] text-[#111111]"
                 strokeWidth={3.2}
                 aria-hidden="true"
               />

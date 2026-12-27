@@ -231,18 +231,6 @@
   animation-play-state: paused;
 }
 
-/* Loopsii-style hero geometric mosaic drift */
-@keyframes mosaic-drift {
-  0%, 100% { transform: translateY(0px); }
-  50% { transform: translateY(var(--drift, 8px)); }
-}
-
-.hero-mosaic-cell {
-  animation: mosaic-drift 6.5s ease-in-out infinite;
-  animation-delay: var(--delay, 0s);
-  will-change: transform;
-}
-
 /* Scroll reveal utility */
 .reveal {
   opacity: 0;
@@ -282,8 +270,7 @@
   .animate-float-alt,
   .animate-orbit,
   .animate-orbit-reverse,
-  .animate-marquee,
-  .hero-mosaic-cell {
+  .animate-marquee {
     animation: none;
   }
   .reveal {
