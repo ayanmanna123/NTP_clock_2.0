@@ -1,13 +1,56 @@
 import "dotenv/config";
+import http from "node:http";
 import express from "express";
 import cors from "cors";
 import mongoose from "mongoose";
+import { WebSocketServer } from "ws";
 import { GameSnapshot } from "./models/GameSnapshot.js";
 
 const app = express();
+const httpServer = http.createServer(app);
+const wss = new WebSocketServer({ server: httpServer, path: "/ws" });
 const PORT = Number(process.env.PORT) || 4000;
 const MONGODB_URI = (process.env.MONGODB_URI || "").trim();
 const ESP32_URL = (process.env.ESP32_URL || "").trim().replace(/\/+$/, "");
+
+function broadcastWs(payload) {
+  const msg = JSON.stringify(payload);
+  for (const client of wss.clients) {
+    if (client.readyState === 1) {
+      client.send(msg);
+    }
+  }
+}
+
+wss.on("connection", (ws, req) => {
+  ws.isAlive = true;
+  ws.on("pong", () => {
+    ws.isAlive = true;
+  });
+  const ip =
+    (req.headers["x-forwarded-for"] || "").toString().split(",")[0].trim() ||
+    req.socket?.remoteAddress ||
+    "unknown";
+  console.log(`[WS] Client connected (total=${wss.clients.size}) | ip=${ip}`);
+  ws.send(JSON.stringify({ type: "ws:ready", lastSavedAt }));
+
+  ws.on("close", () => {
+    console.log(`[WS] Client disconnected (total=${wss.clients.size})`);
+  });
+});
+
+// Keepalive ping so Cloudflare/Render proxies don't drop idle WebSocket connections
+const wsHeartbeat = setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.isAlive) {
+      ws.terminate();
+      continue;
+    }
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, 25000);
+wss.on("close", () => clearInterval(wsHeartbeat));
 
 const DEFAULT_ALLOWED_ORIGINS = [
   "https://ntp-clock-2-0.vercel.app",
@@ -155,9 +198,16 @@ app.post("/api/game-snapshots", async (req, res) => {
       recordedAt: new Date(),
     });
     lastSavedAt = doc.recordedAt;
+    const totalSnapshots = await GameSnapshot.countDocuments().catch(() => null);
     console.log(
       `[SNAPSHOT] source=${source} | lvl=${payload.level ?? "?"} | ep=${payload.ep ?? "?"} | score=${payload.score ?? "?"} | best=${payload.best ?? "?"} | id=${doc._id}`
     );
+    broadcastWs({
+      type: "snapshot:created",
+      snapshot: doc.toObject(),
+      totalSnapshots,
+      lastSavedAt: doc.recordedAt,
+    });
     res.status(201).json({ ok: true, id: doc._id, recordedAt: doc.recordedAt });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message || "Failed to save snapshot" });
@@ -195,13 +245,14 @@ app.delete("/api/game-snapshots", async (_req, res) => {
   try {
     const result = await GameSnapshot.deleteMany({});
     lastSavedAt = null;
+    broadcastWs({ type: "snapshots:cleared", deleted: result.deletedCount });
     res.json({ ok: true, deleted: result.deletedCount });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message || "Failed to clear snapshots" });
   }
 });
 
-// Optional server-side 30s ESP32 poller (runs if ESP32_URL is configured in .env)
+// Optional server-side 30m ESP32 poller (runs if ESP32_URL is configured in .env)
 async function pollEspAndSave() {
   if (!ESP32_URL || mongoose.connection.readyState !== 1) return;
   const controller = new AbortController();
@@ -217,6 +268,13 @@ async function pollEspAndSave() {
       recordedAt: new Date(),
     });
     lastSavedAt = doc.recordedAt;
+    const totalSnapshots = await GameSnapshot.countDocuments().catch(() => null);
+    broadcastWs({
+      type: "snapshot:created",
+      snapshot: doc.toObject(),
+      totalSnapshots,
+      lastSavedAt: doc.recordedAt,
+    });
     console.log(`[POLL] Saved snapshot (lvl=${data.level}, ep=${data.ep}, best=${data.best})`);
   } catch (err) {
     console.warn(`[POLL] Could not reach ESP32 (${ESP32_URL}): ${err.message}`);
@@ -226,11 +284,11 @@ async function pollEspAndSave() {
 }
 
 connectMongo().then(() => {
-  app.listen(PORT, () => {
-    console.log(`[API] Backend listening on http://localhost:${PORT}`);
+  httpServer.listen(PORT, () => {
+    console.log(`[API] Backend listening on http://localhost:${PORT} (WebSocket at /ws)`);
     if (ESP32_URL) {
-      console.log(`[POLL] Auto-polling ${ESP32_URL}/game/status every 30s`);
-      setInterval(pollEspAndSave, 30000);
+      console.log(`[POLL] Auto-polling ${ESP32_URL}/game/status every 30m`);
+      setInterval(pollEspAndSave, 30 * 60 * 1000);
     }
   });
 });

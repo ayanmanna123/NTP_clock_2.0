@@ -281,6 +281,7 @@ export function AnalyticsSection({
   backendUrl,
   onBackendUrlChange,
   backendHealth,
+  wsLive,
   snapshots,
   totalInRange,
   range,
@@ -326,6 +327,13 @@ export function AnalyticsSection({
               ? "Add MONGODB_URI in server/.env"
               : "Backend Offline"}
           </Badge>
+          <Badge variant={wsLive ? "lime" : "outline"} className="font-mono text-[10px] px-3 py-1">
+            <span
+              className={`size-1.5 rounded-full ${wsLive ? "bg-[#111111]" : "bg-[#FF7A2F]"}`}
+              style={wsLive ? { animation: "pulse-dot 1.4s ease-in-out infinite" } : undefined}
+            />
+            {wsLive ? "WS LIVE" : "WS RECONNECTING"}
+          </Badge>
           {dbOnline && (
             <Badge variant="outline" className="font-mono text-[10px] px-3 py-1">
               {backendHealth.totalSnapshots?.toLocaleString() || 0} saved
@@ -340,7 +348,7 @@ export function AnalyticsSection({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <CardTitle className="flex items-center gap-2 text-base">
-                <TrendingUp className="size-4" /> Auto-Log Every 30 Seconds
+                <TrendingUp className="size-4" /> Auto-Log Every 30 Minutes
               </CardTitle>
               <CardDescription>
                 Posts the complete <code className="font-mono">/game/status</code> payload to{" "}
@@ -349,12 +357,13 @@ export function AnalyticsSection({
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-2 rounded-full border border-black/12 bg-white px-3 py-1.5 text-xs font-bold">
-                <span>Auto-post 30s</span>
+                <span>Auto-post 30m</span>
                 <Switch checked={autoLogDb} onCheckedChange={onAutoLogDbChange} />
               </div>
               {autoLogDb && isConnected && hasGameData && dbOnline && (
                 <Badge variant="lime" className="font-mono text-[10px] px-3 py-1">
-                  Next POST in {secondsToNextSave}s
+                  Next POST in {String(Math.floor(secondsToNextSave / 60)).padStart(2, "0")}:
+                  {String(secondsToNextSave % 60).padStart(2, "0")}
                 </Badge>
               )}
             </div>

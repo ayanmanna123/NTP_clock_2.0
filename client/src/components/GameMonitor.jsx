@@ -107,7 +107,11 @@ export function GameMonitor({
   }
 
   const handleResetAI = () => {
-    if (!window.confirm("Reset the AI brain and start learning from Level 1 (0 episodes)?")) {
+    if (
+      !window.confirm(
+        "Reset the AI brain to Level 1 (0 episodes) AND clear all game snapshots from MongoDB?"
+      )
+    ) {
       return
     }
     onGameAction({ resetAi: true })

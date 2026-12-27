@@ -68,7 +68,8 @@ export default function App() {
   const [totalInRange, setTotalInRange] = useState(0)
   const [analyticsRange, setAnalyticsRange] = useState("24h")
   const [autoLogDb, setAutoLogDb] = useState(false)
-  const [secondsToNextSave, setSecondsToNextSave] = useState(30)
+  const [wsLive, setWsLive] = useState(false)
+  const [secondsToNextSave, setSecondsToNextSave] = useState(1800)
   const [savingSnapshot, setSavingSnapshot] = useState(false)
   const [loadingAnalytics, setLoadingAnalytics] = useState(false)
 
@@ -224,7 +225,7 @@ export default function App() {
       setSavingSnapshot(true)
       try {
         await backendClient.postSnapshot(latest, espUrl)
-        setSecondsToNextSave(30)
+        setSecondsToNextSave(1800)
         await refreshAnalytics()
         if (!silent) flashToast("Saved live game snapshot to MongoDB!")
       } catch {
@@ -236,14 +237,92 @@ export default function App() {
     [backendClient, espUrl, refreshAnalytics, flashToast]
   )
 
-  // Automatic 30-second POST to MongoDB whenever connected to ESP32
+  // Real-time WebSocket stream for instant MongoDB graph updates
+  useEffect(() => {
+    const clean = (backendUrl || "").trim().replace(/\/+$/, "")
+    if (!clean) return
+    const wsUrl = clean.replace(/^http/i, "ws") + "/ws"
+
+    let ws = null
+    let closedByUs = false
+    let reconnectTimer = null
+
+    const connectWs = () => {
+      if (closedByUs) return
+      try {
+        ws = new WebSocket(wsUrl)
+      } catch {
+        setWsLive(false)
+        reconnectTimer = setTimeout(connectWs, 4000)
+        return
+      }
+
+      ws.onopen = () => {
+        if (!closedByUs) setWsLive(true)
+      }
+
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data)
+          if (msg.type === "snapshot:created" && msg.snapshot) {
+            setSnapshots((prev) => {
+              const id = msg.snapshot._id
+              if (id && prev.some((p) => p._id === id)) return prev
+              const next = [...prev, msg.snapshot]
+              return next.length > 400 ? next.slice(next.length - 400) : next
+            })
+            setTotalInRange((n) => n + 1)
+            setBackendHealth((prev) => ({
+              ...(prev || { ok: true, mongoConnected: true }),
+              ok: true,
+              mongoConnected: true,
+              totalSnapshots:
+                typeof msg.totalSnapshots === "number"
+                  ? msg.totalSnapshots
+                  : (prev?.totalSnapshots || 0) + 1,
+              lastSavedAt: msg.lastSavedAt || msg.snapshot.recordedAt,
+            }))
+          } else if (msg.type === "snapshots:cleared") {
+            setSnapshots([])
+            setTotalInRange(0)
+            setBackendHealth((prev) =>
+              prev ? { ...prev, totalSnapshots: 0, lastSavedAt: null } : prev
+            )
+          }
+        } catch {
+          // ignore malformed frames
+        }
+      }
+
+      ws.onclose = () => {
+        setWsLive(false)
+        if (!closedByUs) {
+          reconnectTimer = setTimeout(connectWs, 3500)
+        }
+      }
+
+      ws.onerror = () => {
+        ws?.close()
+      }
+    }
+
+    connectWs()
+    return () => {
+      closedByUs = true
+      if (reconnectTimer) clearTimeout(reconnectTimer)
+      ws?.close()
+      setWsLive(false)
+    }
+  }, [backendUrl])
+
+  // Automatic 30-minute POST to MongoDB whenever enabled & connected to ESP32
   useEffect(() => {
     if (!autoLogDb || !isConnected) return
     const tick = setInterval(() => {
       setSecondsToNextSave((prev) => {
         if (prev <= 1) {
           saveGameSnapshot(true)
-          return 30
+          return 1800
         }
         return prev - 1
       })
@@ -500,7 +579,20 @@ export default function App() {
     try {
       const next = await client.gameAction(payload)
       setGameStatus(next)
-      flashToast("Synced AI Game state with ESP32!")
+      if (payload.resetAi) {
+        try {
+          await backendClient.clearSnapshots()
+          setSnapshots([])
+          setTotalInRange(0)
+          setSecondsToNextSave(1800)
+          await refreshAnalytics()
+          flashToast("AI brain reset to Level 1 and all MongoDB history cleared!")
+        } catch {
+          flashToast("AI brain reset, but could not clear MongoDB — check backend.")
+        }
+      } else {
+        flashToast("Synced AI Game state with ESP32!")
+      }
     } catch {
       flashToast("Failed to reach /game on ESP32.")
     }
@@ -747,6 +839,7 @@ export default function App() {
             setBackendUrl(clean)
           }}
           backendHealth={backendHealth}
+          wsLive={wsLive}
           snapshots={snapshots}
           totalInRange={totalInRange}
           range={analyticsRange}

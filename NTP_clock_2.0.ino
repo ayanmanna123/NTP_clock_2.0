@@ -183,12 +183,12 @@ bool gameClockForceRedraw = false;
 const char *ssid = "aniket_4g";       // SSID of local network
 const char *password = "kolkata2003"; // Password on network
 
-// Direct ESP32 -> Render/MongoDB telemetry POST (every 30 seconds)
+// Direct ESP32 -> Render/MongoDB telemetry POST (every 30 minutes)
 // Paste your deployed Render endpoint here, e.g.:
 //   "https://your-service.onrender.com/api/game-snapshots"
 // Leave empty "" to disable direct uploads from the ESP32.
 const char *telemetryEndpoint = "https://ntp-clock-2-0.onrender.com/api/game-snapshots";
-const unsigned long TELEMETRY_INTERVAL_MS = 30000UL;
+const unsigned long TELEMETRY_INTERVAL_MS = 30UL * 60UL * 1000UL; // 30 minutes
 unsigned long lastTelemetryPostMs = 0;
 
 // =======================================================================
