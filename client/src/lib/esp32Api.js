@@ -7,9 +7,9 @@ const BACKEND_URL_KEY = "chronoloop_backend_url";
 
 export function loadBackendUrl() {
   try {
-    return localStorage.getItem(BACKEND_URL_KEY) || "http://localhost:4000";
+    return localStorage.getItem(BACKEND_URL_KEY) || "https://ntp-clock-2-0.onrender.com";
   } catch {
-    return "http://localhost:4000";
+    return "https://ntp-clock-2-0.onrender.com";
   }
 }
 
@@ -23,7 +23,7 @@ export function saveBackendUrl(url) {
 }
 
 export function createBackendClient(baseUrl) {
-  const base = normalizeBaseUrl(baseUrl) || "http://localhost:4000";
+  const base = normalizeBaseUrl(baseUrl) || "https://ntp-clock-2-0.onrender.com";
   return {
     base,
     getHealth: async () => {

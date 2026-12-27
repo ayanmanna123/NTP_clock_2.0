@@ -9,7 +9,30 @@ const PORT = Number(process.env.PORT) || 4000;
 const MONGODB_URI = (process.env.MONGODB_URI || "").trim();
 const ESP32_URL = (process.env.ESP32_URL || "").trim().replace(/\/+$/, "");
 
-app.use(cors());
+const DEFAULT_ALLOWED_ORIGINS = [
+  "https://ntp-clock-2-0.vercel.app",
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+];
+const extraOrigins = (process.env.ALLOWED_ORIGINS || "")
+  .split(",")
+  .map((o) => o.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+const allowedOrigins = new Set([...DEFAULT_ALLOWED_ORIGINS, ...extraOrigins]);
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      // Allow requests with no Origin header (ESP32, curl, health checks)
+      if (!origin) return callback(null, true);
+      const clean = origin.replace(/\/+$/, "");
+      if (allowedOrigins.has(clean)) return callback(null, true);
+      return callback(new Error(`CORS blocked origin: ${origin}`));
+    },
+    methods: ["GET", "POST", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type"],
+  })
+);
 app.use(express.json({ limit: "256kb" }));
 
 let mongoError = "";
@@ -105,10 +128,12 @@ app.post("/api/game-snapshots", async (req, res) => {
     if (!payload || typeof payload !== "object") {
       return res.status(400).json({ ok: false, error: "Invalid snapshot payload" });
     }
+    const allowedSources = ["browser", "server", "esp32"];
+    const source = allowedSources.includes(req.body?.source) ? req.body.source : "browser";
     const doc = await GameSnapshot.create({
       ...payload,
       espUrl: req.body?.espUrl || payload.espUrl || "",
-      source: req.body?.source === "server" ? "server" : "browser",
+      source,
       recordedAt: new Date(),
     });
     lastSavedAt = doc.recordedAt;

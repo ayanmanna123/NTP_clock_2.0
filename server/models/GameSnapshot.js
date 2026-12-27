@@ -4,7 +4,7 @@ const gameSnapshotSchema = new mongoose.Schema(
   {
     recordedAt: { type: Date, default: Date.now, index: true },
     espUrl: { type: String, default: "" },
-    source: { type: String, enum: ["browser", "server"], default: "browser" },
+    source: { type: String, enum: ["browser", "server", "esp32"], default: "browser" },
 
     // Core Game State
     enabled: Boolean,

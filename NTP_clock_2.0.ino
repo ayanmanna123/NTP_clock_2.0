@@ -9,6 +9,8 @@
 #include <SPIFFS.h>
 #include <WiFi.h>
 #include <WebServer.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
 #include <time.h>
 #include <esp_sleep.h>
 #include "driver/gpio.h"
@@ -180,6 +182,14 @@ bool gameClockForceRedraw = false;
 // =======================================================================
 const char *ssid = "aniket_4g";       // SSID of local network
 const char *password = "kolkata2003"; // Password on network
+
+// Direct ESP32 -> Render/MongoDB telemetry POST (every 30 seconds)
+// Paste your deployed Render endpoint here, e.g.:
+//   "https://your-service.onrender.com/api/game-snapshots"
+// Leave empty "" to disable direct uploads from the ESP32.
+const char *telemetryEndpoint = "https://ntp-clock-2-0.onrender.com/api/game-snapshots";
+const unsigned long TELEMETRY_INTERVAL_MS = 30000UL;
+unsigned long lastTelemetryPostMs = 0;
 
 // =======================================================================
 
@@ -1058,6 +1068,59 @@ int dx = 0;
 int dy = 0;
 byte del = 0;
 // =======================================================================
+void maybePostGameSnapshot() {
+  if (telemetryEndpoint[0] == '\0') return;
+  if (WiFi.status() != WL_CONNECTED) return;
+  unsigned long nowMs = millis();
+  if (lastTelemetryPostMs != 0 && (nowMs - lastTelemetryPostMs) < TELEMETRY_INTERVAL_MS) {
+    return;
+  }
+  lastTelemetryPostMs = nowMs;
+
+  String url = String(telemetryEndpoint);
+  bool isHttps = url.startsWith("https://");
+
+  // Guard ESP32-C3 heap before opening a TLS handshake
+  if (isHttps && ESP.getFreeHeap() < 55000) {
+    Serial.printf("[TELEM] Skipped HTTPS POST (low heap: %u B)\n", ESP.getFreeHeap());
+    return;
+  }
+
+  String gameJson = ballGame.getStatusJson(showBuckets);
+  String body;
+  body.reserve(gameJson.length() + 96);
+  body += "{\"source\":\"esp32\",\"espUrl\":\"http://";
+  body += WiFi.localIP().toString();
+  body += "\",\"data\":";
+  body += gameJson;
+  body += "}";
+
+  HTTPClient http;
+  http.setTimeout(4000);
+  int httpCode = -1;
+
+  if (isHttps) {
+    WiFiClientSecure secureClient;
+    secureClient.setInsecure(); // Render HTTPS endpoint
+    if (http.begin(secureClient, url)) {
+      http.addHeader("Content-Type", "application/json");
+      httpCode = http.POST(body);
+      http.end();
+    }
+  } else {
+    WiFiClient plainClient;
+    if (http.begin(plainClient, url)) {
+      http.addHeader("Content-Type", "application/json");
+      httpCode = http.POST(body);
+      http.end();
+    }
+  }
+
+  sysMonitor.addInetTx(body.length());
+  Serial.printf("[TELEM] POST %s -> HTTP %d (%u B)\n",
+                telemetryEndpoint, httpCode, (unsigned)body.length());
+}
+
 void loop() {
   struct LoopMonitorGuard {
     LoopMonitorGuard()  { sysMonitor.beginLoop(); }
@@ -1074,6 +1137,8 @@ void loop() {
       WiFi.reconnect();
     }
   }
+
+  maybePostGameSnapshot();
 
   if (showStopwatch) {
     if (displayPower) {

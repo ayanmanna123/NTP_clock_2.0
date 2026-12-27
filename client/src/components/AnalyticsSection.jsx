@@ -367,7 +367,7 @@ export function AnalyticsSection({
               <Input
                 value={draftUrl}
                 onChange={(e) => setDraftUrl(e.target.value)}
-                placeholder="http://localhost:4000"
+                placeholder="https://ntp-clock-2-0.onrender.com"
                 className="h-9 bg-white font-mono text-xs"
               />
               <Button

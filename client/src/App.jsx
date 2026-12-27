@@ -67,7 +67,7 @@ export default function App() {
   const [snapshots, setSnapshots] = useState([])
   const [totalInRange, setTotalInRange] = useState(0)
   const [analyticsRange, setAnalyticsRange] = useState("24h")
-  const [autoLogDb, setAutoLogDb] = useState(true)
+  const [autoLogDb, setAutoLogDb] = useState(false)
   const [secondsToNextSave, setSecondsToNextSave] = useState(30)
   const [savingSnapshot, setSavingSnapshot] = useState(false)
   const [loadingAnalytics, setLoadingAnalytics] = useState(false)
