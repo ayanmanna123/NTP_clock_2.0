@@ -35,6 +35,24 @@ app.use(
 );
 app.use(express.json({ limit: "256kb" }));
 
+// Log every incoming API request cleanly (visible in Render Logs & local console)
+app.use((req, res, next) => {
+  const start = Date.now();
+  const origin = req.headers.origin || "no-origin (ESP32/CLI)";
+  const ip =
+    (req.headers["x-forwarded-for"] || "").toString().split(",")[0].trim() ||
+    req.socket?.remoteAddress ||
+    "unknown";
+
+  res.on("finish", () => {
+    const ms = Date.now() - start;
+    console.log(
+      `[API] ${new Date().toISOString()} | ${req.method} ${req.originalUrl} -> ${res.statusCode} (${ms}ms) | origin=${origin} | ip=${ip}`
+    );
+  });
+  next();
+});
+
 let mongoError = "";
 let lastSavedAt = null;
 
@@ -137,6 +155,9 @@ app.post("/api/game-snapshots", async (req, res) => {
       recordedAt: new Date(),
     });
     lastSavedAt = doc.recordedAt;
+    console.log(
+      `[SNAPSHOT] source=${source} | lvl=${payload.level ?? "?"} | ep=${payload.ep ?? "?"} | score=${payload.score ?? "?"} | best=${payload.best ?? "?"} | id=${doc._id}`
+    );
     res.status(201).json({ ok: true, id: doc._id, recordedAt: doc.recordedAt });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message || "Failed to save snapshot" });
