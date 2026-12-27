@@ -11,6 +11,9 @@
 #include <time.h>
 #include <esp_sleep.h>
 #include "driver/gpio.h"
+#include "sys_monitor.h"
+
+SystemMonitor sysMonitor;
 
 // FPSTR macro for ESP32
 #ifndef FPSTR
@@ -269,10 +272,14 @@ void showGameClockPanels(); // forward declaration
 
 void smartDelay(unsigned long ms) {
   unsigned long start = millis();
+  sysMonitor.beginIdle();
   while (millis() - start < ms) {
+    sysMonitor.endIdle();
     server.handleClient();
+    sysMonitor.beginIdle();
     yield();
   }
+  sysMonitor.endIdle();
 }
 
 const char ROOT_HTML[] PROGMEM = R"rawhtml(
@@ -773,6 +780,7 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
           <div style='background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 4px;'>
             <div style='font-size: 0.65rem; color: var(--text-sub); text-transform: uppercase;'>Score</div>
             <div id='game-score' style='font-size: 0.95rem; font-weight: 800; color: #f3f4f6;'>0/10</div>
+            <div id='game-run-total' style='font-size: 0.58rem; color: #9ca3af;'>Total: 0</div>
           </div>
           <div style='background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 4px;'>
             <div style='font-size: 0.65rem; color: var(--text-sub); text-transform: uppercase;'>Speed</div>
@@ -928,6 +936,7 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
               </div>
               <div class='ag-kv'>
                 <div class='ag-item'><span class='ag-k'>Round Goal</span><b class='ag-v' id='lv-goal'>0 / 10</b></div>
+                <div class='ag-item'><span class='ag-k'>Run Total</span><b class='ag-v' id='lv-run-total' style='color:#67e8f9;'>0</b></div>
                 <div class='ag-item'><span class='ag-k'>Best Score</span><b class='ag-v' id='lv-best' style='color:#fbbf24;'>0</b></div>
                 <div class='ag-item'><span class='ag-k'>1B Win Rate</span><b class='ag-v' id='lv-wr1' style='color:#34d399;'>0% (0)</b></div>
                 <div class='ag-item'><span class='ag-k'>2B Win Rate</span><b class='ag-v' id='lv-wr2' style='color:#00f2fe;'>0% (0)</b></div>
@@ -963,6 +972,52 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
             </div>
           </div>
         </details>
+      </div>
+
+      <div class='card full-width'>
+        <div style='display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;'>
+          <h2 style='margin:0;'>System Monitor</h2>
+          <span class='ag-chip' id='sys-mode'>CLOCK</span>
+        </div>
+        <div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;font-size:0.78rem;'>
+          <div style='background:rgba(0,0,0,0.25);border:1px solid rgba(255,255,255,0.06);border-radius:10px;padding:10px;min-width:0;'>
+            <div style='display:flex;justify-content:space-between;margin-bottom:4px;'><b style='color:#f3f4f6;'>CPU</b><span id='sys-cpu' style='color:#00f2fe;font-weight:700;'>0.0%</span></div>
+            <div class='ag-bar-track'><div class='ag-bar-fill' id='bar-sys-cpu' style='width:0%;'></div></div>
+            <div class='ag-kv' style='grid-template-columns:1fr;gap:4px 0;margin-top:8px;'>
+              <div class='ag-item'><span class='ag-k'>Clock</span><b class='ag-v' id='sys-mhz'>-- MHz</b></div>
+              <div class='ag-item'><span class='ag-k'>Temp</span><b class='ag-v' id='sys-temp'>-- °C</b></div>
+            </div>
+          </div>
+          <div style='background:rgba(0,0,0,0.25);border:1px solid rgba(255,255,255,0.06);border-radius:10px;padding:10px;min-width:0;'>
+            <div style='display:flex;justify-content:space-between;margin-bottom:4px;'><b style='color:#f3f4f6;'>RAM (Heap)</b><span id='sys-ram-pct' style='color:#34d399;font-weight:700;'>0%</span></div>
+            <div class='ag-bar-track'><div class='ag-bar-fill' id='bar-sys-ram' style='width:0%;'></div></div>
+            <div class='ag-kv' style='grid-template-columns:1fr;gap:4px 0;margin-top:8px;'>
+              <div class='ag-item'><span class='ag-k'>Used / Total</span><b class='ag-v' id='sys-ram'>--</b></div>
+              <div class='ag-item'><span class='ag-k'>Min Free</span><b class='ag-v' id='sys-ram-min'>--</b></div>
+              <div class='ag-item'><span class='ag-k'>Max Block</span><b class='ag-v' id='sys-ram-blk'>--</b></div>
+            </div>
+          </div>
+          <div style='background:rgba(0,0,0,0.25);border:1px solid rgba(255,255,255,0.06);border-radius:10px;padding:10px;min-width:0;'>
+            <div style='display:flex;justify-content:space-between;margin-bottom:4px;'><b style='color:#f3f4f6;'>ROM &amp; SPIFFS</b><span id='sys-rom-pct' style='color:#fbbf24;font-weight:700;'>0%</span></div>
+            <div class='ag-bar-track'><div class='ag-bar-fill' id='bar-sys-rom' style='width:0%;'></div></div>
+            <div class='ag-kv' style='grid-template-columns:1fr;gap:4px 0;margin-top:8px;'>
+              <div class='ag-item'><span class='ag-k'>Sketch</span><b class='ag-v' id='sys-rom'>--</b></div>
+              <div class='ag-item'><span class='ag-k'>Flash Chip</span><b class='ag-v' id='sys-flash'>--</b></div>
+              <div class='ag-item'><span class='ag-k'>SPIFFS</span><b class='ag-v' id='sys-spiffs'>--</b></div>
+            </div>
+          </div>
+          <div style='background:rgba(0,0,0,0.25);border:1px solid rgba(255,255,255,0.06);border-radius:10px;padding:10px;min-width:0;'>
+            <div style='display:flex;justify-content:space-between;margin-bottom:4px;'><b style='color:#f3f4f6;'>Wi-Fi &amp; Data</b><span id='sys-wifi-pct' style='color:#a78bfa;font-weight:700;'>--%</span></div>
+            <div class='ag-bar-track'><div class='ag-bar-fill' id='bar-sys-wifi' style='width:0%;'></div></div>
+            <div class='ag-kv' style='grid-template-columns:1fr;gap:4px 0;margin-top:8px;'>
+              <div class='ag-item'><span class='ag-k'>Signal</span><b class='ag-v' id='sys-rssi'>-- dBm</b></div>
+              <div class='ag-item'><span class='ag-k'>Ch / IP</span><b class='ag-v' id='sys-ip'>--</b></div>
+              <div class='ag-item'><span class='ag-k'>Inet RX / TX</span><b class='ag-v' id='sys-inet'>--</b></div>
+              <div class='ag-item'><span class='ag-k'>LAN TX</span><b class='ag-v' id='sys-lan'>--</b></div>
+              <div class='ag-item'><span class='ag-k'>Live Rate</span><b class='ag-v' id='sys-rate'>0 B/s</b></div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class='card full-width'>
@@ -1193,6 +1248,8 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
       const ep = document.getElementById('game-ep');
       const eps = document.getElementById('game-eps');
       if (sc) sc.innerText = data.score + '/' + (data.target || 10);
+      const rt = document.getElementById('game-run-total');
+      if (rt) rt.innerText = 'Total: ' + (data.totalRun !== undefined ? data.totalRun : (data.score || 0));
       if (bs) bs.innerText = data.best;
       if (sp) sp.innerText = parseFloat(data.speed || 1).toFixed(2) + 'x';
       if (lv) lv.innerText = data.level || 1;
@@ -1282,6 +1339,7 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
       setTxt('lv-state', data.state || 'CLOCK_MODE');
       setTxt('lv-dec', data.aiDecision || 'PURE RL');
       setTxt('lv-goal', (data.score || 0) + ' / ' + (data.target || 10));
+      setTxt('lv-run-total', data.totalRun !== undefined ? data.totalRun : (data.score || 0));
       setTxt('lv-best', data.best || 0);
       setTxt('lv-wr1', (data.wr1B || 0) + '% (' + (data.ep1B || 0) + ')');
       setTxt('lv-wr2', (data.wr2B || 0) + '% (' + (data.ep2B || 0) + ')');
@@ -1375,9 +1433,51 @@ const char ROOT_HTML[] PROGMEM = R"rawhtml(
         .catch(() => {});
     }
 
+    function fmtBytes(b) {
+      b = b || 0;
+      if (b >= 1048576) return (b / 1048576).toFixed(2) + ' MB';
+      if (b >= 1024) return (b / 1024).toFixed(1) + ' KB';
+      return b + ' B';
+    }
+
+    function pollSysStatus() {
+      fetch('/sys/status')
+        .then(r => r.json())
+        .then(d => {
+          const s = (id, v) => { const e = document.getElementById(id); if (e) e.innerText = v; };
+          const b = (id, p) => { const e = document.getElementById(id); if (e) e.style.width = Math.max(0, Math.min(100, p || 0)) + '%'; };
+          s('sys-mode', d.mode || 'CLOCK');
+          s('sys-cpu', parseFloat(d.cpuPct || 0).toFixed(1) + '%');
+          b('bar-sys-cpu', d.cpuPct || 0);
+          s('sys-mhz', (d.cpuMhz || 0) + ' MHz');
+          s('sys-temp', parseFloat(d.tempC || 0).toFixed(1) + ' °C');
+          const ramPct = d.ramTotal ? Math.round((d.ramUsed * 100) / d.ramTotal) : 0;
+          s('sys-ram-pct', ramPct + '%');
+          b('bar-sys-ram', ramPct);
+          s('sys-ram', fmtBytes(d.ramUsed) + ' / ' + fmtBytes(d.ramTotal));
+          s('sys-ram-min', fmtBytes(d.ramMinFree));
+          s('sys-ram-blk', fmtBytes(d.ramMaxBlk));
+          const romPct = d.romMax ? Math.round((d.romUsed * 100) / d.romMax) : 0;
+          s('sys-rom-pct', romPct + '%');
+          b('bar-sys-rom', romPct);
+          s('sys-rom', fmtBytes(d.romUsed) + ' / ' + fmtBytes(d.romMax));
+          s('sys-flash', fmtBytes(d.flashTotal));
+          s('sys-spiffs', d.spiffsTotal ? (fmtBytes(d.spiffsUsed) + ' / ' + fmtBytes(d.spiffsTotal)) : 'N/A');
+          s('sys-wifi-pct', (d.wifiOk ? d.wifiPct + '%' : 'OFF'));
+          b('bar-sys-wifi', d.wifiOk ? d.wifiPct : 0);
+          s('sys-rssi', d.wifiOk ? (d.rssi + ' dBm') : 'OFF');
+          s('sys-ip', d.wifiOk ? ('Ch' + d.ch + ' ' + d.ip) : '--');
+          s('sys-inet', fmtBytes(d.inetRx) + ' / ' + fmtBytes(d.inetTx));
+          s('sys-lan', fmtBytes(d.lanTx));
+          s('sys-rate', fmtBytes(Math.round(d.netRate || 0)) + '/s');
+        })
+        .catch(() => {});
+    }
+
     syncStatus();
     pollGameStatus();
-    setInterval(syncStatus, 2000);
+    pollSysStatus();
+    setInterval(() => { syncStatus(); pollSysStatus(); }, 2000);
   </script>
 </body>
 </html>
@@ -1447,6 +1547,7 @@ void handleRoot() {
         String val;
         if (resolveRootToken(String(tokBuf), uptimeStr, val)) {
           if (chunk.length() + val.length() > chunkMax && chunk.length() > 0) {
+            sysMonitor.addLanTx(chunk.length());
             server.sendContent(chunk);
             chunk = "";
           }
@@ -1459,11 +1560,13 @@ void handleRoot() {
     chunk += *p;
     p++;
     if (chunk.length() >= chunkMax) {
+      sysMonitor.addLanTx(chunk.length());
       server.sendContent(chunk);
       chunk = "";
     }
   }
   if (chunk.length() > 0) {
+    sysMonitor.addLanTx(chunk.length());
     server.sendContent(chunk);
   }
   server.sendContent("");
@@ -1597,6 +1700,7 @@ void handleStopwatchStatus() {
   json += "\"show\":" + String(showStopwatch ? "true" : "false");
   json += "}";
   
+  sysMonitor.addLanTx(json.length());
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.send(200, "application/json", json);
 }
@@ -1658,6 +1762,7 @@ void handleBuckets() {
   json += "\"rightCol\":" + String(waterBuckets[BUCKET_RIGHT].lastDropX);
   json += "}";
 
+  sysMonitor.addLanTx(json.length());
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.send(200, "application/json", json);
 }
@@ -1731,13 +1836,17 @@ void handleGame() {
     ballGame.saveToFlash(gameModeEnabled);
   }
 
+  String gj = ballGame.getStatusJson(showBuckets);
+  sysMonitor.addLanTx(gj.length());
   server.sendHeader("Access-Control-Allow-Origin", "*");
-  server.send(200, "application/json", ballGame.getStatusJson(showBuckets));
+  server.send(200, "application/json", gj);
 }
 
 void handleGameStatus() {
+  String gj = ballGame.getStatusJson(showBuckets);
+  sysMonitor.addLanTx(gj.length());
   server.sendHeader("Access-Control-Allow-Origin", "*");
-  server.send(200, "application/json", ballGame.getStatusJson(showBuckets));
+  server.send(200, "application/json", gj);
 }
 
 void handleGameConfig() {
@@ -1749,8 +1858,22 @@ void handleGameConfig() {
     float p = server.hasArg("paddleSpeed") ? server.arg("paddleSpeed").toFloat() : -1.0f;
     ballGame.applyTuning(g, s, p);
   }
+  String gj = ballGame.getStatusJson(showBuckets);
+  sysMonitor.addLanTx(gj.length());
   server.sendHeader("Access-Control-Allow-Origin", "*");
-  server.send(200, "application/json", ballGame.getStatusJson(showBuckets));
+  server.send(200, "application/json", gj);
+}
+
+void handleSysStatus() {
+  const char *modeLabel = "CLOCK";
+  if (!displayPower || displayNightOff) modeLabel = "OFF";
+  else if (showStopwatch) modeLabel = "STOPWATCH";
+  else if (gameModeEnabled) modeLabel = "GAME";
+  else if (showBuckets) modeLabel = "BUCKETS";
+  String sj = sysMonitor.getStatusJson(modeLabel);
+  sysMonitor.addLanTx(sj.length());
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.send(200, "application/json", sj);
 }
 
 void showStaticIP(String ip) {
@@ -1975,7 +2098,7 @@ void setup() {
 
   uint16_t savedHighScore = 0;
   EEPROM.get(ADDR_GAME_HIGHSCORE, savedHighScore);
-  if (savedHighScore == 0xFFFF || savedHighScore > 9999) savedHighScore = 0;
+  if (savedHighScore == 0xFFFF || savedHighScore > 65000) savedHighScore = 0;
   ballGame.begin((int)savedHighScore);
   if (ballGame.loadFromFlash()) {
     Serial.print("Restored RL Brain from NVS: Lv.");
@@ -2040,6 +2163,7 @@ void setup() {
   server.on("/game", handleGame);
   server.on("/game/status", handleGameStatus);
   server.on("/game/config", handleGameConfig);
+  server.on("/sys/status", handleSysStatus);
   server.begin();
   Serial.println("HTTP server started");
 
@@ -2069,6 +2193,10 @@ int dy = 0;
 byte del = 0;
 // =======================================================================
 void loop() {
+  struct LoopMonitorGuard {
+    LoopMonitorGuard()  { sysMonitor.beginLoop(); }
+    ~LoopMonitorGuard() { sysMonitor.endLoop(); }
+  } _sysGuard;
   server.handleClient();
 
   // Non-blocking WiFi reconnect check
@@ -2511,7 +2639,9 @@ void showAnimClock() {
     unsigned long nextPhaseUs = micros() + 1250UL;
     int pwmPhase = 1;
 
+    sysMonitor.beginIdle();
     while (millis() - frameStartMs < 30UL) {
+      sysMonitor.endIdle();
       server.handleClient();
 
       unsigned long nowMs = millis();
@@ -2527,8 +2657,10 @@ void showAnimClock() {
         pwmPhase = (pwmPhase + 1) & 3;
         nextPhaseUs = nowUs + 1250UL;
       }
+      sysMonitor.beginIdle();
       yield();
     }
+    sysMonitor.endIdle();
   } else {
     refreshAll();
     smartDelay(30);
@@ -2689,7 +2821,9 @@ void getTime() {
   }
 
   // Use HEAD request to retrieve headers only (avoids downloading the entire homepage body)
-  client.print("HEAD / HTTP/1.1\r\nHost: www.google.com\r\nConnection: close\r\n\r\n");
+  const char *headReq = "HEAD / HTTP/1.1\r\nHost: www.google.com\r\nConnection: close\r\n\r\n";
+  client.print(headReq);
+  sysMonitor.addInetTx(strlen(headReq));
   unsigned long timeout = millis();
   while (!client.available() && (millis() - timeout < 3000)) {
     delay(50);
@@ -2697,6 +2831,7 @@ void getTime() {
 
   while (client.connected() && client.available()) {
     String line = client.readStringUntil('\n');
+    sysMonitor.addInetRx(line.length() + 1);
     line.trim();
     if (line.length() == 0) break; // End of HTTP headers
     
@@ -2851,8 +2986,10 @@ void getTemperature() {
     return;
   }
 
-  client.print(String("GET ") + request + " HTTP/1.1\r\nHost: " + serverHost +
-               "\r\nConnection: close\r\n\r\n");
+  String httpReq = String("GET ") + request + " HTTP/1.1\r\nHost: " + serverHost +
+                   "\r\nConnection: close\r\n\r\n";
+  client.print(httpReq);
+  sysMonitor.addInetTx(httpReq.length());
 
   unsigned long timeout = millis();
   while (!client.available() && (millis() - timeout < 3000)) {
@@ -2864,6 +3001,7 @@ void getTemperature() {
   while (client.available()) {
     response += client.readString();
   }
+  sysMonitor.addInetRx(response.length());
   client.stop();
 
   // Extract temperature
@@ -3142,8 +3280,10 @@ void getAQI() {
     return;
   }
 
-  client.print(String("GET ") + request + " HTTP/1.1\r\nHost: " + serverHost +
-               "\r\nConnection: close\r\n\r\n");
+  String httpReq = String("GET ") + request + " HTTP/1.1\r\nHost: " + serverHost +
+                   "\r\nConnection: close\r\n\r\n";
+  client.print(httpReq);
+  sysMonitor.addInetTx(httpReq.length());
 
   unsigned long timeout = millis();
   while (!client.available() && (millis() - timeout < 3000)) {
@@ -3155,6 +3295,7 @@ void getAQI() {
   while (client.available()) {
     response += client.readString();
   }
+  sysMonitor.addInetRx(response.length());
   client.stop();
 
   int aqiIndex = response.indexOf("\"aqi\":");

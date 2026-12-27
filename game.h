@@ -4,6 +4,7 @@
 #include <Arduino.h>
 #include <math.h>
 #include <string.h>
+#include "score_display.h"
 #if defined(ESP32)
 #include <SPIFFS.h>
 #endif
@@ -1856,28 +1857,17 @@ public:
                    int ballX, int ballY,
                    int paddleDrawX, int paddleY, int paddleWidth,
                    const uint8_t *digitFont) const {
+    (void)countdownActive;
+    (void)countdownElapsedMs;
+    (void)countdownTotalMs;
     (void)digitFont;
     clearArea(screenBuf);
 
-    if (!countdownActive) {
-      drawPaddle(screenBuf, paddleDrawX, paddleY, paddleWidth);
-      setPixel(screenBuf, ballX, ballY, true);
-      if (((millis() / 450UL) & 1UL) == 0UL) {
-        setPixel(screenBuf, 0, 0, true);
-        setPixel(screenBuf, GAME_WIDTH - 1, 0, true);
-      }
-    } else {
-      // During 3-2-1 countdown: hide tray completely & show full-size clock font (dig6x8)!
-      unsigned long stepMs = countdownTotalMs / 3UL;
-      if (stepMs < 1UL) stepMs = 1UL;
-      int num = 3 - (int)(countdownElapsedMs / stepMs);
-      if (num < 1) num = 1;
-      if (num > 3) num = 3;
-
-      unsigned long inStep = countdownElapsedMs % stepMs;
-      if (inStep < stepMs - 70UL) {
-        drawCenteredNumber(screenBuf, num, dig6x8);
-      }
+    drawPaddle(screenBuf, paddleDrawX, paddleY, paddleWidth);
+    setPixel(screenBuf, ballX, ballY, true);
+    if (((millis() / 450UL) & 1UL) == 0UL) {
+      setPixel(screenBuf, 0, 0, true);
+      setPixel(screenBuf, GAME_WIDTH - 1, 0, true);
     }
 
     flushGamePanels();
@@ -1997,6 +1987,8 @@ public:
   MetaQLearningAgent  metaAgent;
   SpeedQLearningAgent speedAgent;
   GameRenderer        renderer;
+  RunCatchTracker     scoreTracker;
+  SplitScoreAnimator  scoreAnimator;
 
   GameEngine() {}
 
@@ -2005,13 +1997,14 @@ public:
     rlAgent.resetBrain();
     aiMode = AI_RL;
     autoPlay = true;
-    highScore = (savedHighScore >= 0 && savedHighScore <= 9999) ? savedHighScore : 0;
+    highScore = (savedHighScore >= 0 && savedHighScore <= 65000) ? savedHighScore : 0;
     state = CLOCK_MODE;
     resetCurriculum();
     paddle.reset(config);
     spawnAllActiveBalls();
     score = 0;
     lastScore = 0;
+    scoreTracker.resetAll();
     lastRoundWon = false;
     countdownActive = false;
     highScoreDirty = false;
@@ -2023,6 +2016,7 @@ public:
   bool isEnabled() const       { return state != CLOCK_MODE; }
   bool isAutoPlay() const      { return true; }
   int getScore() const         { return score; }
+  int getRunCatches() const    { return scoreTracker.getRunCatches(); }
   int getHighScore() const     { return highScore; }
   int getLevel() const         { return level; }
   int getActiveBalls() const   { return activeBalls; }
@@ -2151,7 +2145,7 @@ public:
     bestFitness      = isfinite(in.bestFitness) ? in.bestFitness : 0.0f;
     currentFitness   = computeMetaFitness(0.0f, 0.0f);
 
-    if (in.highScore > highScore && in.highScore <= 9999) {
+    if (in.highScore > highScore && in.highScore <= 65000) {
       highScore = in.highScore;
     }
 
@@ -2683,10 +2677,7 @@ public:
         if (autoPlay) {
           beginCountdown(stateEnterMs);
         }
-        renderer.renderReady(screenBuf, countdownActive, 0, config.countdownMs,
-                             balls[0].getDrawX(config.arenaWidth),
-                             balls[0].getDrawY(config.arenaHeight),
-                             paddle.getDrawX(config), paddle.rowY, paddle.width, dig3x8);
+        renderCurrentState(screenBuf, stateEnterMs);
       }
     } else {
       state = CLOCK_MODE;
@@ -2763,7 +2754,8 @@ public:
 
         if (hitCount > 0) {
           score += hitCount;
-          lastScore = score;
+          scoreTracker.onCatch(hitCount);
+          lastScore = scoreTracker.getRunCatches();
           lastHitAnimMs = nowMs;
           pickNextAiAimOffset();
           if (aiMode == AI_RL) {
@@ -2789,8 +2781,8 @@ public:
               speedAgent.fastPrevAbsDx = fabsf(postAim - paddle.getCenterX());
             }
           }
-          if (score > highScore) {
-            highScore = score;
+          if (scoreTracker.getRunCatches() > highScore) {
+            highScore = scoreTracker.getRunCatches();
             highScoreDirty = true;
           }
 
@@ -2810,7 +2802,8 @@ public:
         }
 
         if (anyMiss) {
-          lastScore = score;
+          scoreTracker.onRunEnd();
+          lastScore = scoreTracker.getLastRunCatches();
           lastRoundWon = false;
           if (aiMode == AI_RL) {
             if (rlAgent.hasPrev) {
@@ -2829,12 +2822,14 @@ public:
         break;
       }
 
-      case GAME_OVER:
-        if (autoPlay && (nowMs - stateEnterMs >= config.autoRestartMs)) {
+      case GAME_OVER: {
+        unsigned long animDurMs = scoreAnimator.getTotalDurationMs(scoreTracker.getLastRunCatches());
+        if (autoPlay && (nowMs - stateEnterMs >= animDurMs)) {
           state = GAME_RESTART;
           stateEnterMs = nowMs;
         }
         break;
+      }
 
       case GAME_RESTART:
         if (nowMs - stateEnterMs >= config.restartAnimMs) {
@@ -2909,6 +2904,7 @@ public:
     json += "\"state\":\"" + String(gameStateToString(state)) + "\",";
     json += "\"countdown\":" + String(countdownActive ? "true" : "false") + ",";
     json += "\"score\":" + String(score) + ",";
+    json += "\"totalRun\":" + String(scoreTracker.getRunCatches()) + ",";
     json += "\"lastScore\":" + String(lastScore) + ",";
     json += "\"target\":" + String(targetCatches) + ",";
     json += "\"best\":" + String(highScore) + ",";
@@ -3644,12 +3640,19 @@ private:
   }
 
   void beginCountdown(unsigned long nowMs) {
-    countdownActive = true;
+    // 3-2-1 start countdown animation removed — jump straight into gameplay!
+    countdownActive = false;
+    state = GAME_PLAYING;
     stateEnterMs = nowMs;
+    lastUpdateMs = nowMs;
+    lastDecisionMs = 0;
+    lastSpeedDecisionMs = 0;
     score = 0;
+    scoreTracker.onRunStart();
     lastRoundWon = false;
-    balls[0].hoverAbovePaddle(config, paddle.getCenterX(), nowMs);
-    for (int b = 1; b < GAME_MAX_BALLS; b++) balls[b].active = false;
+    rlAgent.resetEpisode();
+    speedAgent.resetFastEpisode();
+    spawnAllActiveBalls();
   }
 
   void renderCurrentState(byte *screenBuf, unsigned long nowMs) {
@@ -3672,10 +3675,18 @@ private:
         break;
       }
 
-      case GAME_OVER:
-        renderer.renderGameOver(screenBuf, lastScore, highScore, lastRoundWon,
-                                nowMs - stateEnterMs, dig3x8, targetCatches);
+      case GAME_OVER: {
+        int finalCatches = scoreTracker.getLastRunCatches();
+        scoreAnimator.renderFrame(screenBuf,
+                                  GAME_PANEL_START * 8,
+                                  finalCatches,
+                                  dig6x8,
+                                  lastRoundWon,
+                                  (finalCatches > 0 && finalCatches >= highScore),
+                                  nowMs - stateEnterMs);
+        renderer.flushGamePanels();
         break;
+      }
 
       case GAME_RESTART:
         renderer.renderRestart(screenBuf, nowMs - stateEnterMs, config.restartAnimMs,
