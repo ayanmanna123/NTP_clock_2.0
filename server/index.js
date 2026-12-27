@@ -1,0 +1,190 @@
+import "dotenv/config";
+import express from "express";
+import cors from "cors";
+import mongoose from "mongoose";
+import { GameSnapshot } from "./models/GameSnapshot.js";
+
+const app = express();
+const PORT = Number(process.env.PORT) || 4000;
+const MONGODB_URI = (process.env.MONGODB_URI || "").trim();
+const ESP32_URL = (process.env.ESP32_URL || "").trim().replace(/\/+$/, "");
+
+app.use(cors());
+app.use(express.json({ limit: "256kb" }));
+
+let mongoError = "";
+let lastSavedAt = null;
+
+function isPlaceholderUri(uri) {
+  return !uri || uri.includes("<username>") || uri.includes("<password>") || uri.includes("<cluster>");
+}
+
+async function connectMongo() {
+  if (isPlaceholderUri(MONGODB_URI)) {
+    mongoError = "MONGODB_URI is not configured yet. Edit server/.env with your real MongoDB URI.";
+    console.warn(`[DB] ${mongoError}`);
+    return;
+  }
+  try {
+    await mongoose.connect(MONGODB_URI);
+    mongoError = "";
+    console.log("[DB] Connected to MongoDB successfully.");
+    const latest = await GameSnapshot.findOne({}, { recordedAt: 1 }).sort({ recordedAt: -1 }).lean();
+    if (latest?.recordedAt) lastSavedAt = latest.recordedAt;
+  } catch (err) {
+    mongoError = err.message || "MongoDB connection failed";
+    console.error("[DB] Connection error:", mongoError);
+  }
+}
+
+function requireDb(res) {
+  if (mongoose.connection.readyState !== 1) {
+    res.status(503).json({
+      ok: false,
+      error: mongoError || "MongoDB is not connected.",
+    });
+    return false;
+  }
+  return true;
+}
+
+function getRangeCutoff(range) {
+  const now = Date.now();
+  switch (range) {
+    case "1h":
+      return new Date(now - 60 * 60 * 1000);
+    case "6h":
+      return new Date(now - 6 * 60 * 60 * 1000);
+    case "24h":
+      return new Date(now - 24 * 60 * 60 * 1000);
+    case "7d":
+      return new Date(now - 7 * 24 * 60 * 60 * 1000);
+    case "all":
+    default:
+      return null;
+  }
+}
+
+function downsample(items, maxPoints) {
+  if (items.length <= maxPoints) return items;
+  const step = (items.length - 1) / (maxPoints - 1);
+  const out = [];
+  for (let i = 0; i < maxPoints; i++) {
+    out.push(items[Math.round(i * step)]);
+  }
+  return out;
+}
+
+// Health & status
+app.get("/api/health", async (_req, res) => {
+  const mongoConnected = mongoose.connection.readyState === 1;
+  let totalSnapshots = 0;
+  if (mongoConnected) {
+    try {
+      totalSnapshots = await GameSnapshot.countDocuments();
+    } catch {
+      totalSnapshots = 0;
+    }
+  }
+  res.json({
+    ok: true,
+    mongoConnected,
+    mongoConfigured: !isPlaceholderUri(MONGODB_URI),
+    mongoError,
+    totalSnapshots,
+    lastSavedAt,
+    esp32AutoPoll: Boolean(ESP32_URL),
+  });
+});
+
+// Store one full game snapshot (called every 30s from React or server poller)
+app.post("/api/game-snapshots", async (req, res) => {
+  if (!requireDb(res)) return;
+  try {
+    const payload = req.body?.data && typeof req.body.data === "object" ? req.body.data : req.body;
+    if (!payload || typeof payload !== "object") {
+      return res.status(400).json({ ok: false, error: "Invalid snapshot payload" });
+    }
+    const doc = await GameSnapshot.create({
+      ...payload,
+      espUrl: req.body?.espUrl || payload.espUrl || "",
+      source: req.body?.source === "server" ? "server" : "browser",
+      recordedAt: new Date(),
+    });
+    lastSavedAt = doc.recordedAt;
+    res.status(201).json({ ok: true, id: doc._id, recordedAt: doc.recordedAt });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message || "Failed to save snapshot" });
+  }
+});
+
+// Query chronological timeline snapshots for website graphs
+app.get("/api/game-snapshots", async (req, res) => {
+  if (!requireDb(res)) return;
+  try {
+    const range = String(req.query.range || "24h");
+    const limit = Math.min(1000, Math.max(20, Number(req.query.limit) || 400));
+    const cutoff = getRangeCutoff(range);
+    const query = cutoff ? { recordedAt: { $gte: cutoff } } : {};
+
+    const docs = await GameSnapshot.find(query).sort({ recordedAt: 1 }).lean();
+    const totalInRange = docs.length;
+    const snapshots = downsample(docs, limit);
+
+    res.json({
+      ok: true,
+      range,
+      totalInRange,
+      returned: snapshots.length,
+      snapshots,
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message || "Failed to load timeline" });
+  }
+});
+
+// Clear stored history
+app.delete("/api/game-snapshots", async (_req, res) => {
+  if (!requireDb(res)) return;
+  try {
+    const result = await GameSnapshot.deleteMany({});
+    lastSavedAt = null;
+    res.json({ ok: true, deleted: result.deletedCount });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message || "Failed to clear snapshots" });
+  }
+});
+
+// Optional server-side 30s ESP32 poller (runs if ESP32_URL is configured in .env)
+async function pollEspAndSave() {
+  if (!ESP32_URL || mongoose.connection.readyState !== 1) return;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3000);
+  try {
+    const resp = await fetch(`${ESP32_URL}/game/status`, { signal: controller.signal });
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const doc = await GameSnapshot.create({
+      ...data,
+      espUrl: ESP32_URL,
+      source: "server",
+      recordedAt: new Date(),
+    });
+    lastSavedAt = doc.recordedAt;
+    console.log(`[POLL] Saved snapshot (lvl=${data.level}, ep=${data.ep}, best=${data.best})`);
+  } catch (err) {
+    console.warn(`[POLL] Could not reach ESP32 (${ESP32_URL}): ${err.message}`);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+connectMongo().then(() => {
+  app.listen(PORT, () => {
+    console.log(`[API] Backend listening on http://localhost:${PORT}`);
+    if (ESP32_URL) {
+      console.log(`[POLL] Auto-polling ${ESP32_URL}/game/status every 30s`);
+      setInterval(pollEspAndSave, 30000);
+    }
+  });
+});

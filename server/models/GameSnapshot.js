@@ -1,0 +1,128 @@
+import mongoose from "mongoose";
+
+const gameSnapshotSchema = new mongoose.Schema(
+  {
+    recordedAt: { type: Date, default: Date.now, index: true },
+    espUrl: { type: String, default: "" },
+    source: { type: String, enum: ["browser", "server"], default: "browser" },
+
+    // Core Game State
+    enabled: Boolean,
+    autoPlay: Boolean,
+    fullAI: Boolean,
+    pureRL: Boolean,
+    nnMode: Boolean,
+    nnParams: Number,
+    nnSteps: Number,
+    nnReplay: Number,
+    nnReplayCap: Number,
+    nnLoss: Number,
+    examMode: Boolean,
+    timeLimit: Boolean,
+    goal3Balls: Boolean,
+    aiMode: String,
+    buckets: Boolean,
+    state: String,
+    countdown: Boolean,
+
+    // Scores & Progression
+    score: Number,
+    totalRun: Number,
+    lastScore: Number,
+    target: Number,
+    best: Number,
+    level: Number,
+    balls: Number,
+    winsReq: Number,
+    winStreak: Number,
+    speed: Number,
+    maxSpeed: Number,
+    best3Spd: Number,
+    fitness: Number,
+
+    // Real-World Physics
+    gravity: Number,
+    baseSpeed: Number,
+    initVy: Number,
+    wallDamp: Number,
+    paddleRest: Number,
+    ballRest: Number,
+    paddleFric: Number,
+    wallFric: Number,
+    paddleVx: Number,
+    ballVx: Number,
+    ballVy: Number,
+    ballOmega: Number,
+    randVar: Number,
+    spdPerHit: Number,
+    paddleSpeed: Number,
+    trayGear: Number,
+    trayEffSpd: Number,
+    trayAction: String,
+    urgentBall: Number,
+    reboundBlend: Number,
+    authority: Number,
+    decisionMs: Number,
+    paddleW: Number,
+    minTrayW: Number,
+    maxTrayW: Number,
+    alpha: Number,
+    gamma: Number,
+    paddle: Number,
+    ballX: Number,
+    ballY: Number,
+
+    // Agent 1 Metrics
+    ep: Number,
+    aiWins: Number,
+    totalCatches: Number,
+    winRate: Number,
+    wr1B: Number,
+    wr2B: Number,
+    wr3B: Number,
+    ep1B: Number,
+    ep2B: Number,
+    ep3B: Number,
+    eps: Number,
+    knowledge: Number,
+    coverage: Number,
+    uniformity: Number,
+    stagnation: Number,
+    trayTight: Number,
+    avgR: Number,
+    lastEpR: Number,
+
+    // Agent 2 Metrics
+    metaEp: Number,
+    metaEps: Number,
+    metaCov: Number,
+    metaAvgR: Number,
+    metaAct: String,
+
+    // Agent 3 Metrics
+    spdEp: Number,
+    spdEps: Number,
+    spdCov: Number,
+    spdAvgR: Number,
+    spdAct: String,
+    spdFastEp: Number,
+    spdFastEps: Number,
+    spdFastCov: Number,
+    spdFastAvgR: Number,
+    spdFastAct: String,
+    spdMs: Number,
+
+    // Session & SPIFFS Memory
+    aiDecision: String,
+    stageSec: Number,
+    stageEp: Number,
+    saveBytes: Number,
+    saved: Boolean,
+  },
+  {
+    versionKey: false,
+    strict: false, // keep any future fields sent by ESP32 firmware automatically
+  }
+);
+
+export const GameSnapshot = mongoose.model("GameSnapshot", gameSnapshotSchema);

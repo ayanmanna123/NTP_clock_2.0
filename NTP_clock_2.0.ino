@@ -6,6 +6,7 @@
 #include "Arduino.h"
 #include <EEPROM.h>
 #include <SPI.h>
+#include <SPIFFS.h>
 #include <WiFi.h>
 #include <WebServer.h>
 #include <time.h>
@@ -142,91 +143,6 @@ String readEEPROMString(int addr, int maxLen) {
   return String(buf);
 }
 
-struct Holiday {
-  int day;
-  int month;
-  const char *name;
-  bool isHoliday;
-};
-
-// --- Add your holidays here! ---
-Holiday holidays[] = {
-    {1, 1, "New Year's Day / Vidya Balan Birthday", true},
-    {5, 1, "Deepika Padukone Birthday", false},
-    {6, 1, "A.R. Rahman & Diljit Dosanjh Birthday", false},
-    {10, 1, "Hrithik Roshan Birthday", false},
-    {11, 1, "Lal Bahadur Shastri Death Anniversary", false},
-    {12, 1, "Swami Vivekananda Birthday", false},
-    {13, 1, "Lohri", true},
-    {14, 1, "Makar Sankranti / Pongal", true},
-    {23, 1, "Netaji Subhash Chandra Bose Birthday", false},
-    {26, 1, "Republic Day", true},
-    {30, 1, "Mahatma Gandhi Death Anniversary", false},
-    {1, 2, "Guru Ravidas Jayanti / Jackie Shroff Birthday", true},
-    {5, 2, "Abhishek Bachchan Birthday", false},
-    {12, 2, "Maharishi Dayanand Saraswati Jayanti", true},
-    {15, 2, "Maha Shivaratri / Randhir Kapoor Birthday", true},
-    {17, 2, "Santanu Birthday", false},
-    {18, 2, "Manu Bhaker Birthday", false},
-    {19, 2, "Chhatrapati Shivaji Maharaj Jayanti", true},
-    {25, 2, "Shahid Kapoor Birthday", false},
-    {3, 3, "Holika Dahan", true},
-    {4, 3, "Holi", true},
-    {14, 3, "Aamir Khan Birthday", false},
-    {15, 3, "Alia Bhatt Birthday", false},
-    {19, 3, "Ajay Birthday", false},
-    {21, 3, "Id-ul-Fitr (Ramzan Id)", true},
-    {23, 3, "Shaheed Diwas", false},
-    {26, 3, "Ram Navami", true},
-    {31, 3, "Mahavir Jayanti", true},
-    {2, 4, "Ajay Devgn Birthday", false},
-    {3, 4, "Good Friday", true},
-    {5, 4, "Easter Sunday", true},
-    {14, 4, "Ambedkar Jayanti / Baisakhi", true},
-    {15, 4, "Vaisakhadi / Bahag Bihu", true},
-    {24, 4, "Sachin Tendulkar Birthday", false},
-    {1, 5, "May Day / Buddha Purnima", true},
-    {9, 5, "Rabindranath Tagore Jayanti", false},
-    {20, 5, "N.T. Rama Rao Jr. Birthday", false},
-    {27, 5, "Id-ul-Zuha (Bakrid) / Nehru Death Anniversary", true},
-    {26, 6, "Muharram / Arjun Kapoor Birthday", true},
-    {7, 7, "M.S. Dhoni Birthday", false},
-    {16, 7, "Rath Yatra / Katrina Kaif Birthday", true},
-    {18, 7, "Priyanka Chopra & Smriti Mandhana Birthday", false},
-    {15, 8, "Independence Day", true},
-    {16, 8, "Saif Ali Khan Birthday", false},
-    {26, 8, "Onam / Milad-un-Nabi", true},
-    {28, 8, "Raksha Bandhan", true},
-    {29, 8, "Major Dhyan Chand Birthday (National Sports Day)", false},
-    {4, 9, "Janmashtami", true},
-    {9, 9, "Akshay Kumar Birthday", false},
-    {14, 9, "Ganesh Chaturthi", true},
-    {17, 9, "Narendra Modi Birthday", false},
-    {21, 9, "Kareena Kapoor Birthday", false},
-    {28, 9, "Bhagat Singh & Ranbir Kapoor Birthday", false},
-    {30, 9, "Ayan Birthday", false},
-    {2, 10, "Gandhi Jayanti", true},
-    {11, 10, "Amitabh Bachchan Birthday", false},
-    {18, 10, "Maha Saptami", true},
-    {19, 10, "Maha Ashtami / Maha Navami", true},
-    {20, 10, "Dussehra", true},
-    {23, 10, "Prabhas Birthday", false},
-    {29, 10, "Karwa Chauth", true},
-    {1, 11, "Aishwarya Rai Birthday", false},
-    {2, 11, "Shah Rukh Khan Birthday", false},
-    {5, 11, "Virat Kohli Birthday", false},
-    {8, 11, "Diwali (Deepavali)", true},
-    {9, 11, "Govardhan Puja", true},
-    {11, 11, "Bhai Dooj", true},
-    {14, 11, "Children's Day (Nehru Birthday)", false},
-    {15, 11, "Chhath Puja", true},
-    {24, 11, "Guru Nanak Jayanti", true},
-    {6, 12, "Jasprit Bumrah & Ravindra Jadeja Birthday", false},
-    {16, 12, "Aniket Birthday", false},
-    {25, 12, "Christmas Day / Atal Bihari Vajpayee Birthday", true},
-    {27, 12, "Salman Khan Birthday", false}};
-
-const int holidayCount = sizeof(holidays) / sizeof(holidays[0]);
 
 int currentYear = 2026;
 int currentMonth = 1;
@@ -282,1206 +198,6 @@ void smartDelay(unsigned long ms) {
   sysMonitor.endIdle();
 }
 
-const char ROOT_HTML[] PROGMEM = R"rawhtml(
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset='UTF-8'>
-  <meta name='viewport' content='width=device-width, initial-scale=1'>
-  <title>NTP Matrix Clock Control</title>
-  <link href='https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&display=swap' rel='stylesheet'>
-  <style>
-    :root {
-      --bg-color: #08090c;
-      --card-bg: rgba(20, 22, 33, 0.7);
-      --card-border: rgba(255, 255, 255, 0.08);
-      --text-main: #f3f4f6;
-      --text-sub: #9ca3af;
-      --accent-cyan: #00f2fe;
-      --accent-blue: #4facfe;
-      --accent-glow: rgba(0, 242, 254, 0.3);
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: 'Outfit', sans-serif;
-      background-color: var(--bg-color);
-      background-image: radial-gradient(circle at 10% 20%, rgba(30, 20, 50, 0.2) 0%, transparent 40%),
-                        radial-gradient(circle at 90% 80%, rgba(20, 40, 60, 0.2) 0%, transparent 40%);
-      color: var(--text-main);
-      min-height: 100vh;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      padding: 30px 15px;
-    }
-    .container {
-      width: 100%;
-      max-width: 900px;
-      display: flex;
-      flex-direction: column;
-      gap: 25px;
-    }
-    header {
-      text-align: center;
-      margin-bottom: 15px;
-    }
-    h1 {
-      font-size: 2.2rem;
-      font-weight: 800;
-      background: linear-gradient(135deg, #00f2fe 0%, #4facfe 100%);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-      text-transform: uppercase;
-      letter-spacing: 2px;
-      margin-bottom: 5px;
-      text-shadow: 0 0 30px rgba(0, 242, 254, 0.2);
-    }
-    .uptime {
-      font-size: 0.95rem;
-      color: var(--text-sub);
-      background: rgba(255, 255, 255, 0.04);
-      padding: 5px 12px;
-      border-radius: 20px;
-      display: inline-block;
-      border: 1px solid rgba(255, 255, 255, 0.05);
-    }
-    .grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 25px;
-    }
-    @media (max-width: 768px) {
-      .grid { grid-template-columns: 1fr; }
-    }
-    .card {
-      background: var(--card-bg);
-      border: 1px solid var(--card-border);
-      border-radius: 20px;
-      padding: 25px;
-      backdrop-filter: blur(20px);
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
-      transition: all 0.3s ease;
-      display: flex;
-      flex-direction: column;
-    }
-    .card:hover {
-      border-color: rgba(0, 242, 254, 0.2);
-      box-shadow: 0 10px 35px rgba(0, 242, 254, 0.05);
-    }
-    .card.full-width {
-      grid-column: 1 / -1;
-    }
-    h2 {
-      font-size: 1.35rem;
-      font-weight: 600;
-      margin-bottom: 20px;
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-      padding-bottom: 12px;
-    }
-    h2::before {
-      content: '';
-      display: inline-block;
-      width: 4px;
-      height: 18px;
-      background: linear-gradient(#00f2fe, #4facfe);
-      border-radius: 2px;
-    }
-    .form-group {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      margin-bottom: 18px;
-    }
-    .form-group label:not(.switch-container) {
-      font-size: 1.05rem;
-      color: var(--text-main);
-      cursor: pointer;
-      flex: 1;
-      padding-right: 15px;
-    }
-    
-    .switch-container {
-      position: relative;
-      display: inline-block;
-      width: 50px;
-      height: 26px;
-      flex: none;
-    }
-    .switch-container input { opacity: 0; width: 0; height: 0; position: absolute; }
-    .slider {
-      position: absolute;
-      cursor: pointer;
-      top: 0; left: 0; right: 0; bottom: 0;
-      background-color: rgba(255, 255, 255, 0.1);
-      transition: .4s;
-      border-radius: 34px;
-      border: 1px solid rgba(255, 255, 255, 0.05);
-    }
-    .slider:before {
-      position: absolute;
-      content: "";
-      height: 18px; width: 18px;
-      left: 3px; bottom: 3px;
-      background-color: #fff;
-      transition: .4s;
-      border-radius: 50%;
-      box-shadow: 0 2px 5px rgba(0,0,0,0.3);
-    }
-    input:checked + .slider {
-      background: linear-gradient(135deg, #00f2fe 0%, #4facfe 100%);
-      border: none;
-    }
-    input:checked + .slider:before {
-      transform: translateX(24px);
-    }
-    
-    .range-container {
-      margin-top: 15px;
-    }
-    .range-label {
-      display: flex;
-      justify-content: space-between;
-      font-size: 0.95rem;
-      color: var(--text-sub);
-      margin-bottom: 8px;
-    }
-    input[type=range] {
-      -webkit-appearance: none;
-      width: 100%;
-      background: rgba(255, 255, 255, 0.1);
-      height: 6px;
-      border-radius: 3px;
-      outline: none;
-    }
-    input[type=range]::-webkit-slider-thumb {
-      -webkit-appearance: none;
-      width: 18px; height: 18px;
-      border-radius: 50%;
-      background: #00f2fe;
-      cursor: pointer;
-      box-shadow: 0 0 10px #00f2fe;
-      transition: transform 0.1s;
-    }
-    input[type=range]::-webkit-slider-thumb:hover {
-      transform: scale(1.2);
-    }
-    input[type=range]:disabled {
-      opacity: 0.3;
-    }
-    input[type=range]:disabled::-webkit-slider-thumb {
-      background: #888;
-      box-shadow: none;
-      cursor: not-allowed;
-    }
-
-    input[type=text], input[type=number] {
-      width: 100%;
-      padding: 12px;
-      border-radius: 10px;
-      border: 1px solid rgba(255, 255, 255, 0.1);
-      background: rgba(0, 0, 0, 0.2);
-      color: #fff;
-      font-family: inherit;
-      outline: none;
-      transition: border-color 0.2s;
-      margin-top: 8px;
-    }
-    input[type=text]:focus, input[type=number]:focus {
-      border-color: #00f2fe;
-    }
-
-    input[type=submit], button.btn {
-      width: 100%;
-      padding: 14px;
-      border-radius: 12px;
-      border: none;
-      color: white;
-      font-weight: 600;
-      font-size: 1rem;
-      cursor: pointer;
-      transition: all 0.2s ease;
-      background: linear-gradient(135deg, #00f2fe 0%, #4facfe 100%);
-      box-shadow: 0 4px 15px rgba(0, 242, 254, 0.2);
-      text-transform: uppercase;
-      letter-spacing: 1px;
-    }
-    input[type=submit]:hover, button.btn:hover {
-      transform: translateY(-2px);
-      box-shadow: 0 6px 20px rgba(0, 242, 254, 0.3);
-    }
-    input[type=submit]:active, button.btn:active {
-      transform: translateY(0);
-    }
-
-    .stopwatch-display {
-      font-size: 3rem;
-      font-weight: 800;
-      font-family: monospace;
-      text-align: center;
-      background: rgba(0, 0, 0, 0.3);
-      padding: 15px;
-      border-radius: 15px;
-      border: 1px solid rgba(255, 255, 255, 0.05);
-      color: #00f2fe;
-      text-shadow: 0 0 15px rgba(0, 242, 254, 0.4);
-      margin-bottom: 20px;
-      letter-spacing: 2px;
-    }
-    .stopwatch-controls {
-      display: flex;
-      gap: 12px;
-      margin-bottom: 20px;
-    }
-    .sw-btn {
-      flex: 1;
-      padding: 12px;
-      border: none;
-      border-radius: 10px;
-      color: white;
-      font-weight: 600;
-      cursor: pointer;
-      transition: all 0.2s;
-    }
-    .sw-btn-start {
-      background: linear-gradient(135deg, #10b981 0%, #059669 100%);
-      box-shadow: 0 4px 12px rgba(16, 185, 129, 0.2);
-    }
-    .sw-btn-pause {
-      background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
-      box-shadow: 0 4px 12px rgba(245, 158, 11, 0.2);
-    }
-    .sw-btn-reset {
-      background: linear-gradient(135deg, #ef4444 0%, #dc2626 100%);
-      box-shadow: 0 4px 12px rgba(239, 68, 68, 0.2);
-    }
-    .sw-btn:hover {
-      transform: translateY(-2px);
-      filter: brightness(1.1);
-    }
-    .sw-btn:active {
-      transform: translateY(0);
-    }
-    .quick-btn {
-      padding: 9px 12px;
-      background: rgba(255, 255, 255, 0.06);
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      border-radius: 10px;
-      color: var(--text-main);
-      font-size: 0.9rem;
-      font-weight: 500;
-      cursor: pointer;
-      transition: all 0.2s;
-    }
-    .quick-btn:hover {
-      background: rgba(255, 255, 255, 0.15);
-      border-color: #00f2fe;
-      transform: translateY(-1px);
-    }
-    .ag-dash { display: grid; grid-template-columns: 1fr; gap: 10px; margin-top: 8px; }
-    .ag-panel {
-      background: rgba(0, 0, 0, 0.30);
-      border: 1px solid rgba(255, 255, 255, 0.07);
-      border-left: 3px solid var(--ac, #00f2fe);
-      border-radius: 12px;
-      padding: 10px 11px;
-    }
-    .ag-hdr {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 6px;
-      margin-bottom: 8px;
-    }
-    .ag-title {
-      font-size: 0.72rem;
-      font-weight: 800;
-      letter-spacing: 0.5px;
-      text-transform: uppercase;
-      color: var(--ac, #00f2fe);
-    }
-    .ag-sub { font-size: 0.65rem; color: var(--text-sub); font-weight: 500; }
-    .ag-chip {
-      font-family: monospace;
-      font-size: 0.68rem;
-      font-weight: 700;
-      padding: 2px 7px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.07);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      color: var(--ac, #00f2fe);
-      white-space: nowrap;
-    }
-    .ag-kv {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 5px 10px;
-      font-family: monospace;
-      font-size: 0.72rem;
-    }
-    .ag-item {
-      display: flex;
-      align-items: baseline;
-      justify-content: space-between;
-      gap: 6px;
-      padding-bottom: 3px;
-      border-bottom: 1px dashed rgba(255, 255, 255, 0.05);
-    }
-    .ag-k { color: var(--text-sub); font-size: 0.67rem; white-space: nowrap; }
-    .ag-v { color: #f3f4f6; font-weight: 700; text-align: right; white-space: nowrap; }
-    .ag-bars { display: flex; flex-direction: column; gap: 5px; margin-bottom: 8px; }
-    .ag-bar-row { display: flex; align-items: center; gap: 7px; font-family: monospace; font-size: 0.66rem; }
-    .ag-bar-lbl { width: 58px; color: var(--text-sub); flex: none; }
-    .ag-bar-track {
-      flex: 1;
-      height: 5px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.08);
-      overflow: hidden;
-    }
-    .ag-bar-fill {
-      height: 100%;
-      width: 0%;
-      border-radius: 999px;
-      background: var(--ac, #00f2fe);
-      transition: width 0.25s ease;
-    }
-    .ag-bar-val { width: 32px; text-align: right; color: #f3f4f6; font-weight: 700; flex: none; }
-  </style>
-</head>
-<body>
-  <div class='container'>
-    <header>
-      <h1>Matrix Clock Console</h1>
-      <div class='uptime'>Uptime: %UPTIME%</div>
-    </header>
-
-    <div class='grid'>
-      <div class='card'>
-        <h2>Display Settings</h2>
-        <form action='/update' method='GET'>
-          <div class='form-group'>
-            <label for='power'>System Display Power</label>
-            <label class='switch-container'>
-              <input type='checkbox' id='power' name='power' value='1' %POWER_CHECKED%>
-              <span class='slider'></span>
-            </label>
-          </div>
-          
-          <div style='height: 1px; background: rgba(255,255,255,0.08); margin: 15px 0;'></div>
-
-          <div class='form-group'>
-            <label for='c12h'>12-Hour Clock Mode</label>
-            <label class='switch-container'>
-              <input type='checkbox' id='c12h' name='12h' value='1' %C12H_CHECKED%>
-              <span class='slider'></span>
-            </label>
-          </div>
-          
-          <div class='form-group'>
-            <label for='c24h'>24-Hour Clock Mode</label>
-            <label class='switch-container'>
-              <input type='checkbox' id='c24h' name='24h' value='1' %C24H_CHECKED%>
-              <span class='slider'></span>
-            </label>
-          </div>
-
-          <div class='form-group'>
-            <label for='show_date'>Show Calendar Date</label>
-            <label class='switch-container'>
-              <input type='checkbox' id='show_date' name='date' value='1' %DATE_CHECKED%>
-              <span class='slider'></span>
-            </label>
-          </div>
-
-          <div class='form-group'>
-            <label for='show_weather'>Show Weather Details</label>
-            <label class='switch-container'>
-              <input type='checkbox' id='show_weather' name='weather' value='1' %WEATHER_CHECKED%>
-              <span class='slider'></span>
-            </label>
-          </div>
-
-          <div class='form-group'>
-            <label for='show_holiday'>Show Holiday/Birthdays</label>
-            <label class='switch-container'>
-              <input type='checkbox' id='show_holiday' name='holiday' value='1' %HOLIDAY_CHECKED%>
-              <span class='slider'></span>
-            </label>
-          </div>
-
-          <div class='form-group'>
-            <label for='show_buckets'>Show Side Water Drops</label>
-            <label class='switch-container'>
-              <input type='checkbox' id='show_buckets' name='buckets' value='1' %BUCKETS_CHECKED%>
-              <span class='slider'></span>
-            </label>
-          </div>
-
-          <div style='display: flex; gap: 8px; margin-bottom: 14px;'>
-            <button type='button' class='quick-btn' style='flex: 1;' onclick='testBucket("drop","both")'>Test Drop</button>
-            <button type='button' class='quick-btn' style='flex: 1;' onclick='testBucket("collide","both")'>Test Collision</button>
-            <button type='button' class='quick-btn' style='flex: 1;' onclick='testBucket("drain","both")'>Test Ripple</button>
-          </div>
-          
-          <input type='hidden' name='save_display' value='1'>
-          <input type='submit' value='Save Settings' style='margin-top: 10px;'>
-        </form>
-      </div>
-
-      <div class='card'>
-        <h2>Stopwatch</h2>
-        <div class='stopwatch-display' id='sw-time'>00:00.00</div>
-        
-        <div class='stopwatch-controls'>
-          <button class='sw-btn sw-btn-start' onclick='controlSW("start")'>Start</button>
-          <button class='sw-btn sw-btn-pause' onclick='controlSW("stop")'>Pause</button>
-          <button class='sw-btn sw-btn-reset' onclick='controlSW("reset")'>Reset</button>
-        </div>
-
-        <div class='form-group'>
-          <label for='sw-show-toggle'>Show Stopwatch on Matrix</label>
-          <label class='switch-container'>
-            <input type='checkbox' id='sw-show-toggle' onchange='toggleSWDisplay(this.checked)' %SW_SHOW_CHECKED%>
-            <span class='slider'></span>
-          </label>
-        </div>
-      </div>
-
-      <div class='card'>
-        <h2>Ball Balancing Game</h2>
-        <div class='form-group' style='margin-bottom: 12px;'>
-          <label for='game-mode-toggle'>
-            <span style='display: block;'>Game Mode (Panels 0–1)</span>
-            <span style='font-size: 0.78rem; color: var(--text-sub);'>Auto-closes side water drops; clock uses Panels 2–7</span>
-          </label>
-          <label class='switch-container'>
-            <input type='checkbox' id='game-mode-toggle' onchange='toggleGameMode(this.checked)' %GAME_MODE_CHECKED%>
-            <span class='slider'></span>
-          </label>
-        </div>
-
-        <div style='font-size: 0.78rem; color: var(--text-sub); margin-bottom: 10px; display: flex; justify-content: space-between;'>
-          <span>Mode: <b style='color:#00f2fe;'>Pure Tri-Agent RL</b></span>
-          <span id='game-ctrl-hint'>Tri-Agent RL active</span>
-        </div>
-
-        <div style='display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 10px; text-align: center;'>
-          <div style='background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 4px;'>
-            <div style='font-size: 0.65rem; color: var(--text-sub); text-transform: uppercase;'>Level</div>
-            <div id='game-level' style='font-size: 0.95rem; font-weight: 800; color: #00f2fe;'>1</div>
-          </div>
-          <div style='background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 4px;'>
-            <div style='font-size: 0.65rem; color: var(--text-sub); text-transform: uppercase;'>Balls</div>
-            <div id='game-balls' style='font-size: 0.95rem; font-weight: 800; color: #f472b6;'>1/3</div>
-          </div>
-          <div style='background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 4px;'>
-            <div style='font-size: 0.65rem; color: var(--text-sub); text-transform: uppercase;'>Score</div>
-            <div id='game-score' style='font-size: 0.95rem; font-weight: 800; color: #f3f4f6;'>0/10</div>
-            <div id='game-run-total' style='font-size: 0.58rem; color: #9ca3af;'>Total: 0</div>
-          </div>
-          <div style='background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 4px;'>
-            <div style='font-size: 0.65rem; color: var(--text-sub); text-transform: uppercase;'>Speed</div>
-            <div id='game-speed' style='font-size: 0.95rem; font-weight: 800; color: #34d399;'>1.00x</div>
-          </div>
-        </div>
-
-        <div style='display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; text-align: center;'>
-          <div style='background: rgba(0,0,0,0.22); border: 1px solid rgba(255,255,255,0.05); border-radius: 10px; padding: 6px 4px;'>
-            <div style='font-size: 0.62rem; color: var(--text-sub); text-transform: uppercase;'>State</div>
-            <div id='game-state' style='font-size: 0.75rem; font-weight: 700; color: #00f2fe;'>OFF</div>
-          </div>
-          <div style='background: rgba(0,0,0,0.22); border: 1px solid rgba(255,255,255,0.05); border-radius: 10px; padding: 6px 4px;'>
-            <div style='font-size: 0.62rem; color: var(--text-sub); text-transform: uppercase;'>Ep / Wins</div>
-            <div id='game-ep' style='font-size: 0.78rem; font-weight: 700; color: #f3f4f6;'>0 / 0</div>
-          </div>
-          <div style='background: rgba(0,0,0,0.22); border: 1px solid rgba(255,255,255,0.05); border-radius: 10px; padding: 6px 4px;'>
-            <div style='font-size: 0.62rem; color: var(--text-sub); text-transform: uppercase;'>ε / Brain</div>
-            <div id='game-eps' style='font-size: 0.78rem; font-weight: 700; color: #a78bfa;'>0.85 / 0%</div>
-          </div>
-          <div style='background: rgba(0,0,0,0.22); border: 1px solid rgba(255,255,255,0.05); border-radius: 10px; padding: 6px 4px;'>
-            <div style='font-size: 0.62rem; color: var(--text-sub); text-transform: uppercase;'>Best</div>
-            <div id='game-best' style='font-size: 0.85rem; font-weight: 800; color: #fbbf24;'>%GAME_BEST_SCORE%</div>
-          </div>
-        </div>
-
-        <div style='display: flex; gap: 8px; margin-bottom: 12px;'>
-          <button type='button' id='game-train-btn' class='quick-btn' style='flex: 1; padding: 10px; border-color: rgba(0,242,254,0.35); color: #00f2fe; font-weight: 600;' onclick='trainRL(25)'>⚡ Train +25 Ep</button>
-          <button type='button' id='game-resetai-btn' class='quick-btn' style='flex: 1; padding: 10px; border-color: rgba(239,68,68,0.45); color: #fca5a5; font-weight: 600;' onclick='resetRL()'>↺ Learn From 0</button>
-        </div>
-
-        <button type='button' id='game-start-btn' class='btn' style='margin-bottom: 14px;' onclick='gameStart()'>Start / Restart Round</button>
-
-        <details open style='margin-top: 8px; font-size: 0.78rem; color: var(--text-sub);'>
-          <summary style='cursor: pointer; color: #00f2fe; font-weight: 700; margin-bottom: 6px;'>Tri-Agent &amp; Real-World Physics Monitor</summary>
-          <div class='ag-dash'>
-
-            <div class='ag-panel' style='--ac:#00f2fe;'>
-              <div class='ag-hdr'>
-                <div>
-                  <div class='ag-title'>Agent 1 · Neural Player</div>
-                  <div class='ag-sub'>TinyNNAgent (12→20→5 · 365 w)</div>
-                </div>
-                <span class='ag-chip' id='lv-dir'>CENTER</span>
-              </div>
-              <div class='ag-bars'>
-                <div class='ag-bar-row'><span class='ag-bar-lbl'>Maturity</span><div class='ag-bar-track'><div class='ag-bar-fill' id='bar-know'></div></div><span class='ag-bar-val' id='lv-know'>0%</span></div>
-                <div class='ag-bar-row'><span class='ag-bar-lbl'>Replay</span><div class='ag-bar-track'><div class='ag-bar-fill' id='bar-cov'></div></div><span class='ag-bar-val' id='lv-cov'>0%</span></div>
-                <div class='ag-bar-row'><span class='ag-bar-lbl'>Actions</span><div class='ag-bar-track'><div class='ag-bar-fill' id='bar-uni'></div></div><span class='ag-bar-val' id='lv-uni'>0%</span></div>
-              </div>
-              <div class='ag-kv'>
-                <div class='ag-item'><span class='ag-k'>Target Ball</span><b class='ag-v' id='lv-uball' style='color:#f472b6;'>#1 of 1</b></div>
-                <div class='ag-item'><span class='ag-k'>Decision</span><b class='ag-v' id='lv-decms'>40 ms</b></div>
-                <div class='ag-item'><span class='ag-k'>LR (α)</span><b class='ag-v' id='lv-alpha' style='color:#a78bfa;'>0.008</b></div>
-                <div class='ag-item'><span class='ag-k'>Gamma (γ)</span><b class='ag-v' id='lv-gamma' style='color:#a78bfa;'>0.90</b></div>
-                <div class='ag-item'><span class='ag-k'>Epsilon (ε)</span><b class='ag-v' id='lv-eps' style='color:#a78bfa;'>0.900</b></div>
-                <div class='ag-item'><span class='ag-k'>NN Steps</span><b class='ag-v' id='lv-nnstep'>0</b></div>
-                <div class='ag-item'><span class='ag-k'>TD Loss</span><b class='ag-v' id='lv-nnloss' style='color:#fbbf24;'>0.00</b></div>
-                <div class='ag-item'><span class='ag-k'>Episodes</span><b class='ag-v' id='lv-ep'>0</b></div>
-                <div class='ag-item'><span class='ag-k'>Wins (Rate)</span><b class='ag-v' id='lv-wins' style='color:#34d399;'>0 (0%)</b></div>
-                <div class='ag-item'><span class='ag-k'>Catches</span><b class='ag-v' id='lv-catch'>0</b></div>
-                <div class='ag-item'><span class='ag-k'>Avg Reward</span><b class='ag-v' id='lv-avgr'>0.0</b></div>
-                <div class='ag-item'><span class='ag-k'>Last Ep R</span><b class='ag-v' id='lv-lastr'>0.0</b></div>
-                <div class='ag-item'><span class='ag-k'>Win Streak</span><b class='ag-v' id='lv-streak' style='color:#34d399;'>0</b></div>
-                <div class='ag-item'><span class='ag-k'>Stagnation</span><b class='ag-v' id='lv-stag'>0 ep</b></div>
-              </div>
-            </div>
-
-            <div class='ag-panel' style='--ac:#a78bfa;'>
-              <div class='ag-hdr'>
-                <div>
-                  <div class='ag-title'>Agent 2 · Arena &amp; Physics</div>
-                  <div class='ag-sub'>MetaQLearningAgent · Every 5 Ep</div>
-                </div>
-                <span class='ag-chip' id='lv-meta-act'>HOLD</span>
-              </div>
-              <div class='ag-bars'>
-                <div class='ag-bar-row'><span class='ag-bar-lbl'>Q-Cover</span><div class='ag-bar-track'><div class='ag-bar-fill' id='bar-mcov'></div></div><span class='ag-bar-val' id='lv-meta-cov'>0%</span></div>
-              </div>
-              <div class='ag-kv'>
-                <div class='ag-item'><span class='ag-k'>Decisions</span><b class='ag-v' id='lv-meta-ep'>0</b></div>
-                <div class='ag-item'><span class='ag-k'>Epsilon (ε)</span><b class='ag-v' id='lv-meta-eps' style='color:#a78bfa;'>0.900</b></div>
-                <div class='ag-item'><span class='ag-k'>Avg Reward</span><b class='ag-v' id='lv-meta-r'>0.0</b></div>
-                <div class='ag-item'><span class='ag-k'>Fitness</span><b class='ag-v' id='lv-fit' style='color:#fbbf24;'>0.0</b></div>
-                <div class='ag-item'><span class='ag-k'>Ball Count</span><b class='ag-v' id='lv-balls' style='color:#f472b6;'>1 / 3</b></div>
-                <div class='ag-item'><span class='ag-k'>Level</span><b class='ag-v' id='lv-lvl'>1</b></div>
-                <div class='ag-item'><span class='ag-k'>Tray Width</span><b class='ag-v' id='lv-pw' style='color:#fbbf24;'>3 (1–3)</b></div>
-                <div class='ag-item'><span class='ag-k'>Tray Tight</span><b class='ag-v' id='lv-tight'>0%</b></div>
-              </div>
-            </div>
-
-            <div class='ag-panel' style='--ac:#34d399;'>
-              <div class='ag-hdr'>
-                <div>
-                  <div class='ag-title'>Agent 3 · Speed Controller</div>
-                  <div class='ag-sub'>SpeedQLearningAgent · 20ms Mult / 3 Ep Macro</div>
-                </div>
-                <span class='ag-chip' id='lv-spd-fact'>MULT HOLD</span>
-              </div>
-              <div class='ag-bars'>
-                <div class='ag-bar-row'><span class='ag-bar-lbl'>20ms Q</span><div class='ag-bar-track'><div class='ag-bar-fill' id='bar-sfcov'></div></div><span class='ag-bar-val' id='lv-spd-fcov'>0%</span></div>
-                <div class='ag-bar-row'><span class='ag-bar-lbl'>Macro Q</span><div class='ag-bar-track'><div class='ag-bar-fill' id='bar-scov'></div></div><span class='ag-bar-val' id='lv-spd-cov'>0%</span></div>
-              </div>
-              <div class='ag-kv'>
-                <div class='ag-item'><span class='ag-k'>20ms Dec</span><b class='ag-v' id='lv-spd-fep'>0</b></div>
-                <div class='ag-item'><span class='ag-k'>20ms ε</span><b class='ag-v' id='lv-spd-feps' style='color:#34d399;'>0.850</b></div>
-                <div class='ag-item'><span class='ag-k'>20ms Avg R</span><b class='ag-v' id='lv-spd-fr'>0.00</b></div>
-                <div class='ag-item'><span class='ag-k'>Cadence</span><b class='ag-v' id='lv-spd-ms'>20 ms</b></div>
-                <div class='ag-item'><span class='ag-k'>Macro Act</span><b class='ag-v' id='lv-spd-act' style='color:#34d399;'>HOLD</b></div>
-                <div class='ag-item'><span class='ag-k'>Macro Dec</span><b class='ag-v' id='lv-spd-ep'>0</b></div>
-                <div class='ag-item'><span class='ag-k'>Macro ε</span><b class='ag-v' id='lv-spd-eps' style='color:#34d399;'>0.900</b></div>
-                <div class='ag-item'><span class='ag-k'>Macro Avg R</span><b class='ag-v' id='lv-spd-r'>0.0</b></div>
-                <div class='ag-item'><span class='ag-k'>Game Speed</span><b class='ag-v' id='lv-gspd' style='color:#34d399;'>1.00×</b></div>
-                <div class='ag-item'><span class='ag-k'>Speed Mult</span><b class='ag-v' id='lv-gear' style='color:#34d399;'>1.00×</b></div>
-                <div class='ag-item'><span class='ag-k'>Base Tray</span><b class='ag-v' id='lv-pspd'>13.0 c/s</b></div>
-                <div class='ag-item'><span class='ag-k'>Eff. Tray</span><b class='ag-v' id='lv-effspd' style='color:#34d399;'>13.0 c/s</b></div>
-                <div class='ag-item'><span class='ag-k'>Max Speed</span><b class='ag-v' id='lv-maxspd' style='color:#fbbf24;'>1.00×</b></div>
-                <div class='ag-item'><span class='ag-k'>Best 3-Ball</span><b class='ag-v' id='lv-b3spd' style='color:#f472b6;'>0.00×</b></div>
-              </div>
-            </div>
-
-            <div class='ag-panel' style='--ac:#fbbf24;'>
-              <div class='ag-hdr'>
-                <div>
-                  <div class='ag-title'>Real-World Physics</div>
-                  <div class='ag-sub'>Rigid-Sphere · Spin &amp; Friction</div>
-                </div>
-                <span class='ag-chip' id='lv-grav'>9.81 m/s²</span>
-              </div>
-              <div class='ag-kv'>
-                <div class='ag-item'><span class='ag-k'>Ball Pos</span><b class='ag-v' id='lv-bpos'>0.0, 0.0</b></div>
-                <div class='ag-item'><span class='ag-k'>Ball Vel</span><b class='ag-v' id='lv-bvel'>0.0, 0.0</b></div>
-                <div class='ag-item'><span class='ag-k'>Ball Spin ω</span><b class='ag-v' id='lv-spin' style='color:#fbbf24;'>0.0 r/s</b></div>
-                <div class='ag-item'><span class='ag-k'>Tray Vel</span><b class='ag-v' id='lv-pvx'>0.0 c/s</b></div>
-                <div class='ag-item'><span class='ag-k'>Init Vx</span><b class='ag-v' id='lv-ivx'>4.2 c/s</b></div>
-                <div class='ag-item'><span class='ag-k'>Init Vy</span><b class='ag-v' id='lv-ivy'>-8.5 r/s</b></div>
-                <div class='ag-item'><span class='ag-k'>Wall Rest. e</span><b class='ag-v' id='lv-wdamp'>0.990</b></div>
-                <div class='ag-item'><span class='ag-k'>Tray Rest. e</span><b class='ag-v' id='lv-prest'>1.00</b></div>
-                <div class='ag-item'><span class='ag-k'>Ball Rest. e</span><b class='ag-v' id='lv-brest'>0.90</b></div>
-                <div class='ag-item'><span class='ag-k'>Tray Fric μ</span><b class='ag-v' id='lv-pfric'>0.10</b></div>
-                <div class='ag-item'><span class='ag-k'>Wall Fric μ</span><b class='ag-v' id='lv-wfric'>0.08</b></div>
-                <div class='ag-item'><span class='ag-k'>Blend (AI)</span><b class='ag-v' id='lv-blend'>0%</b></div>
-              </div>
-            </div>
-
-            <div class='ag-panel' style='--ac:#94a3b8;'>
-              <div class='ag-hdr'>
-                <div>
-                  <div class='ag-title'>Session &amp; Memory</div>
-                  <div class='ag-sub' id='lv-dec'>PURE RL</div>
-                </div>
-                <span class='ag-chip' id='lv-state'>CLOCK_MODE</span>
-              </div>
-              <div class='ag-kv'>
-                <div class='ag-item'><span class='ag-k'>Round Goal</span><b class='ag-v' id='lv-goal'>0 / 10</b></div>
-                <div class='ag-item'><span class='ag-k'>Run Total</span><b class='ag-v' id='lv-run-total' style='color:#67e8f9;'>0</b></div>
-                <div class='ag-item'><span class='ag-k'>Best Score</span><b class='ag-v' id='lv-best' style='color:#fbbf24;'>0</b></div>
-                <div class='ag-item'><span class='ag-k'>1B Win Rate</span><b class='ag-v' id='lv-wr1' style='color:#34d399;'>0% (0)</b></div>
-                <div class='ag-item'><span class='ag-k'>2B Win Rate</span><b class='ag-v' id='lv-wr2' style='color:#00f2fe;'>0% (0)</b></div>
-                <div class='ag-item'><span class='ag-k'>3B Win Rate</span><b class='ag-v' id='lv-wr3' style='color:#f472b6;'>0% (0)</b></div>
-                <div class='ag-item'><span class='ag-k'>Mode</span><b class='ag-v' id='lv-exam' style='color:#a78bfa;'>TRAIN</b></div>
-                <div class='ag-item'><span class='ag-k'>Stage Time</span><b class='ag-v' id='lv-stime'>00:00</b></div>
-                <div class='ag-item'><span class='ag-k'>Stage Ep</span><b class='ag-v' id='lv-sep'>0</b></div>
-                <div class='ag-item' style='grid-column: 1 / -1;'><span class='ag-k'>SPIFFS Save</span><b class='ag-v' id='lv-save' style='color:#34d399;'>0 B</b></div>
-              </div>
-            </div>
-
-          </div>
-        </details>
-
-        <details style='margin-top: 8px; font-size: 0.85rem; color: var(--text-sub);'>
-          <summary style='cursor: pointer; color: #00f2fe; font-weight: 600;'>Physics Tuning</summary>
-          <div style='margin-top: 10px; display: flex; flex-direction: column; gap: 10px;'>
-            <div>
-              <div class='range-label'><span>Gravity (m/s²)</span><span id='game-grav-val'>9.81</span></div>
-              <input type='range' id='game-grav-slider' min='4' max='24' step='0.1' value='9.81' oninput='document.getElementById("game-grav-val").innerText=parseFloat(this.value).toFixed(2)'>
-            </div>
-            <div>
-              <div class='range-label'><span>Base Horizontal Speed</span><span id='game-spd-val'>4.2</span></div>
-              <input type='range' id='game-spd-slider' min='2' max='10' step='0.2' value='4.2' oninput='document.getElementById("game-spd-val").innerText=parseFloat(this.value).toFixed(1)'>
-            </div>
-            <div>
-              <div class='range-label'><span>Bottom Tray Speed</span><span id='game-tray-val'>13.0</span></div>
-              <input type='range' id='game-tray-slider' min='6' max='45' step='0.5' value='13.0' oninput='document.getElementById("game-tray-val").innerText=parseFloat(this.value).toFixed(1)'>
-            </div>
-            <div style='display: flex; gap: 8px;'>
-              <button type='button' class='quick-btn' style='flex: 1;' onclick='gameApplyTuning()'>Apply</button>
-              <button type='button' class='quick-btn' style='flex: 1;' onclick='gameResetTuning()'>Defaults</button>
-            </div>
-          </div>
-        </details>
-      </div>
-
-      <div class='card full-width'>
-        <div style='display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;'>
-          <h2 style='margin:0;'>System Monitor</h2>
-          <span class='ag-chip' id='sys-mode'>CLOCK</span>
-        </div>
-        <div style='display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px;font-size:0.78rem;'>
-          <div style='background:rgba(0,0,0,0.25);border:1px solid rgba(255,255,255,0.06);border-radius:10px;padding:10px;min-width:0;'>
-            <div style='display:flex;justify-content:space-between;margin-bottom:4px;'><b style='color:#f3f4f6;'>CPU</b><span id='sys-cpu' style='color:#00f2fe;font-weight:700;'>0.0%</span></div>
-            <div class='ag-bar-track'><div class='ag-bar-fill' id='bar-sys-cpu' style='width:0%;'></div></div>
-            <div class='ag-kv' style='grid-template-columns:1fr;gap:4px 0;margin-top:8px;'>
-              <div class='ag-item'><span class='ag-k'>Clock</span><b class='ag-v' id='sys-mhz'>-- MHz</b></div>
-              <div class='ag-item'><span class='ag-k'>Temp</span><b class='ag-v' id='sys-temp'>-- °C</b></div>
-            </div>
-          </div>
-          <div style='background:rgba(0,0,0,0.25);border:1px solid rgba(255,255,255,0.06);border-radius:10px;padding:10px;min-width:0;'>
-            <div style='display:flex;justify-content:space-between;margin-bottom:4px;'><b style='color:#f3f4f6;'>RAM (Heap)</b><span id='sys-ram-pct' style='color:#34d399;font-weight:700;'>0%</span></div>
-            <div class='ag-bar-track'><div class='ag-bar-fill' id='bar-sys-ram' style='width:0%;'></div></div>
-            <div class='ag-kv' style='grid-template-columns:1fr;gap:4px 0;margin-top:8px;'>
-              <div class='ag-item'><span class='ag-k'>Used / Total</span><b class='ag-v' id='sys-ram'>--</b></div>
-              <div class='ag-item'><span class='ag-k'>Min Free</span><b class='ag-v' id='sys-ram-min'>--</b></div>
-              <div class='ag-item'><span class='ag-k'>Max Block</span><b class='ag-v' id='sys-ram-blk'>--</b></div>
-            </div>
-          </div>
-          <div style='background:rgba(0,0,0,0.25);border:1px solid rgba(255,255,255,0.06);border-radius:10px;padding:10px;min-width:0;'>
-            <div style='display:flex;justify-content:space-between;margin-bottom:4px;'><b style='color:#f3f4f6;'>ROM &amp; SPIFFS</b><span id='sys-rom-pct' style='color:#fbbf24;font-weight:700;'>0%</span></div>
-            <div class='ag-bar-track'><div class='ag-bar-fill' id='bar-sys-rom' style='width:0%;'></div></div>
-            <div class='ag-kv' style='grid-template-columns:1fr;gap:4px 0;margin-top:8px;'>
-              <div class='ag-item'><span class='ag-k'>Sketch</span><b class='ag-v' id='sys-rom'>--</b></div>
-              <div class='ag-item'><span class='ag-k'>Flash Chip</span><b class='ag-v' id='sys-flash'>--</b></div>
-              <div class='ag-item'><span class='ag-k'>SPIFFS</span><b class='ag-v' id='sys-spiffs'>--</b></div>
-            </div>
-          </div>
-          <div style='background:rgba(0,0,0,0.25);border:1px solid rgba(255,255,255,0.06);border-radius:10px;padding:10px;min-width:0;'>
-            <div style='display:flex;justify-content:space-between;margin-bottom:4px;'><b style='color:#f3f4f6;'>Wi-Fi &amp; Data</b><span id='sys-wifi-pct' style='color:#a78bfa;font-weight:700;'>--%</span></div>
-            <div class='ag-bar-track'><div class='ag-bar-fill' id='bar-sys-wifi' style='width:0%;'></div></div>
-            <div class='ag-kv' style='grid-template-columns:1fr;gap:4px 0;margin-top:8px;'>
-              <div class='ag-item'><span class='ag-k'>Signal</span><b class='ag-v' id='sys-rssi'>-- dBm</b></div>
-              <div class='ag-item'><span class='ag-k'>Ch / IP</span><b class='ag-v' id='sys-ip'>--</b></div>
-              <div class='ag-item'><span class='ag-k'>Inet RX / TX</span><b class='ag-v' id='sys-inet'>--</b></div>
-              <div class='ag-item'><span class='ag-k'>LAN TX</span><b class='ag-v' id='sys-lan'>--</b></div>
-              <div class='ag-item'><span class='ag-k'>Live Rate</span><b class='ag-v' id='sys-rate'>0 B/s</b></div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class='card full-width'>
-        <h2>Advanced Configuration</h2>
-        <form action='/update' method='GET'>
-          <div class='form-group' style='flex-direction: column; align-items: flex-start; gap: 5px; margin-bottom: 25px;'>
-            <div style='display: flex; align-items: center; justify-content: space-between; width: 100%;'>
-              <span style='font-size: 1.05rem;'>Display Custom Banner Text</span>
-              <label class='switch-container'>
-                <input type='checkbox' id='show_custom' name='show_custom' value='1' %CUSTOM_CHECKED%>
-                <span class='slider'></span>
-              </label>
-            </div>
-            <input type='text' name='custom_text' value='%CUSTOM_TEXT%' placeholder='Enter marquee text...'>
-          </div>
-
-          <div style='height: 1px; background: rgba(255,255,255,0.08); margin: 15px 0 20px 0;'></div>
-
-          <div class='form-group' style='flex-direction: column; align-items: flex-start; gap: 5px;'>
-            <div style='display: flex; align-items: center; justify-content: space-between; width: 100%;'>
-              <span style='font-size: 1.05rem;'>Auto Brightness Level</span>
-              <label class='switch-container'>
-                <input type='checkbox' id='auto_bright' name='auto_bright' value='1' onchange='document.getElementById("mb_slider").disabled = this.checked;' %AUTO_BRIGHT_CHECKED%>
-                <span class='slider'></span>
-              </label>
-            </div>
-            <div class='range-container' style='width: 100%;'>
-              <div class='range-label'>
-                <span>Manual Intensity</span>
-                <span id='brightness-val'>%BRIGHTNESS_VAL%</span>
-              </div>
-              <input type='range' id='mb_slider' name='brightness' min='0' max='15' value='%BRIGHTNESS_VAL%' oninput='document.getElementById("brightness-val").innerText=this.value;' %BRIGHTNESS_DISABLED%>
-            </div>
-          </div>
-
-          <div style='height: 1px; background: rgba(255,255,255,0.08); margin: 20px 0;'></div>
-
-          <div class='form-group' style='flex-direction: column; align-items: flex-start; gap: 8px;'>
-            <div style='display: flex; align-items: center; justify-content: space-between; width: 100%;'>
-              <div>
-                <span style='font-size: 1.05rem; display: block;'>Night Deep Sleep Mode</span>
-                <span style='font-size: 0.85rem; color: var(--text-sub);'>Hardware powers down ESP32 & display during night hours</span>
-              </div>
-              <label class='switch-container'>
-                <input type='checkbox' id='deep_sleep' name='deep_sleep' value='1' %DEEP_SLEEP_CHECKED%>
-                <span class='slider'></span>
-              </label>
-            </div>
-            <div style='display: flex; gap: 15px; width: 100%; margin-top: 5px;'>
-              <div style='flex: 1;'>
-                <label style='font-size: 0.88rem; color: var(--text-sub); display: block; margin-bottom: 2px;'>Sleep Start (Hour 0-23)</label>
-                <input type='number' name='ds_start' min='0' max='23' value='%DS_START%'>
-              </div>
-              <div style='flex: 1;'>
-                <label style='font-size: 0.88rem; color: var(--text-sub); display: block; margin-bottom: 2px;'>Wakeup (Hour 0-23)</label>
-                <input type='number' name='ds_end' min='0' max='23' value='%DS_END%'>
-              </div>
-            </div>
-          </div>
-
-          <div style='height: 1px; background: rgba(255,255,255,0.08); margin: 20px 0;'></div>
-
-          <div>
-            <span style='font-size: 1.05rem; display: block; margin-bottom: 4px;'>Immediate Deep Sleep</span>
-            <span style='font-size: 0.85rem; color: var(--text-sub); display: block; margin-bottom: 12px;'>Instantly power down the ESP32 for a set duration</span>
-            <div style='display: flex; gap: 10px; flex-wrap: wrap;'>
-              <button type='button' class='sw-btn' style='background: rgba(255,255,255,0.08); padding: 8px 16px; border-radius: 8px; font-size: 0.9rem; cursor: pointer;' onclick='manualSleep(1800)'>30 Mins</button>
-              <button type='button' class='sw-btn' style='background: rgba(255,255,255,0.08); padding: 8px 16px; border-radius: 8px; font-size: 0.9rem; cursor: pointer;' onclick='manualSleep(3600)'>1 Hour</button>
-              <button type='button' class='sw-btn' style='background: rgba(255,255,255,0.08); padding: 8px 16px; border-radius: 8px; font-size: 0.9rem; cursor: pointer;' onclick='manualSleep(7200)'>2 Hours</button>
-              <button type='button' class='sw-btn' style='background: rgba(255,255,255,0.08); padding: 8px 16px; border-radius: 8px; font-size: 0.9rem; cursor: pointer;' onclick='manualSleep(0)'>Until Morning</button>
-            </div>
-          </div>
-
-          <input type='hidden' name='save_advanced' value='1'>
-          <input type='submit' value='Save Adjustments' style='margin-top: 25px;'>
-        </form>
-      </div>
-    </div>
-  </div>
-
-  <script>
-    let swActive = false;
-    let swElapsed = 0;
-    let lastSyncTime = 0;
-    let swInterval = null;
-
-    function formatTime(ms) {
-      const isHours = ms >= 3600000;
-      if (isHours) {
-        const hours = Math.floor(ms / 3600000);
-        const mins = Math.floor((ms % 3600000) / 60000);
-        const secs = Math.floor((ms % 60000) / 1000);
-        return String(hours).padStart(2, '0') + ':' + 
-               String(mins).padStart(2, '0') + ':' + 
-               String(secs).padStart(2, '0');
-      } else {
-        const mins = Math.floor(ms / 60000);
-        const secs = Math.floor((ms % 60000) / 1000);
-        const cs = Math.floor((ms % 1000) / 10);
-        return String(mins).padStart(2, '0') + ':' + 
-               String(secs).padStart(2, '0') + '.' + 
-               String(cs).padStart(2, '0');
-      }
-    }
-
-    function updateLocalDisplay() {
-      let currentElapsed = swElapsed;
-      if (swActive) {
-        currentElapsed += (Date.now() - lastSyncTime);
-      }
-      document.getElementById('sw-time').innerText = formatTime(currentElapsed);
-    }
-
-    function syncStatus() {
-      fetch('/stopwatch/status')
-        .then(response => response.json())
-        .then(data => {
-          swActive = data.active;
-          swElapsed = data.elapsed;
-          lastSyncTime = Date.now();
-          document.getElementById('sw-show-toggle').checked = data.show;
-          updateLocalDisplay();
-          
-          if (swActive && !swInterval) {
-            swInterval = setInterval(updateLocalDisplay, 10);
-          } else if (!swActive && swInterval) {
-            clearInterval(swInterval);
-            swInterval = null;
-          }
-        });
-    }
-
-    function controlSW(action) {
-      fetch('/stopwatch?action=' + action)
-        .then(() => {
-          setTimeout(syncStatus, 50);
-        });
-    }
-
-    function toggleSWDisplay(show) {
-      fetch('/stopwatch?action=toggle_show&show=' + (show ? '1' : '0'))
-        .then(() => {
-          setTimeout(syncStatus, 50);
-        });
-    }
-
-    function manualSleep(secs) {
-      const promptText = secs > 0 ? ('Enter ESP32 Deep Sleep for ' + (secs/60) + ' minutes?') : 'Enter ESP32 Deep Sleep until morning?';
-      if (confirm(promptText)) {
-        const param = secs > 0 ? ('seconds=' + secs) : 'until_morning=1';
-        fetch('/sleep?' + param)
-          .then(res => res.text())
-          .then(msg => {
-            alert(msg);
-            window.location.reload();
-          });
-      }
-    }
-
-    function testBucket(action, side) {
-      fetch('/buckets?action=' + action + '&side=' + side)
-        .then(r => r.json())
-        .catch(() => alert('Could not reach clock'));
-    }
-
-    let gameEnabled = false;
-    let gamePollTimer = null;
-    let gamePollInFlight = false;
-
-    function formatStageTime(sec) {
-      sec = Math.max(0, Math.floor(sec || 0));
-      const h = Math.floor(sec / 3600);
-      const m = Math.floor((sec % 3600) / 60);
-      const s = sec % 60;
-      if (h > 0) return h + ':' + String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
-      return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
-    }
-
-    function formatReqTime(sec) {
-      sec = Math.max(0, Math.floor(sec || 0));
-      const mins = Math.round(sec / 60);
-      return mins + 'm';
-    }
-
-    function updateGameUI(data) {
-      if (!data) return;
-      gameEnabled = !!data.enabled;
-      const modeToggle = document.getElementById('game-mode-toggle');
-      if (modeToggle) modeToggle.checked = gameEnabled;
-
-      const hint = document.getElementById('game-ctrl-hint');
-      if (hint) {
-        const tw = data.paddleW ? ('Tray:' + data.paddleW + 'px') : '';
-        const a2 = data.metaAct ? (' · A2:' + data.metaAct) : '';
-        const a3 = data.spdAct ? (' · A3:' + data.spdAct) : '';
-        hint.innerText = (tw + a2 + a3) || 'Tri-Agent RL active';
-      }
-
-      const bucketToggle = document.getElementById('show_buckets');
-      if (bucketToggle && typeof data.buckets === 'boolean') {
-        bucketToggle.checked = data.buckets;
-      }
-
-      const stateEl = document.getElementById('game-state');
-      const startBtn = document.getElementById('game-start-btn');
-      if (stateEl) {
-        if (!gameEnabled || data.state === 'CLOCK_MODE') stateEl.innerText = 'OFF';
-        else if (data.state === 'GAME_READY') stateEl.innerText = data.countdown ? 'READY!' : 'READY';
-        else if (data.state === 'GAME_PLAYING') stateEl.innerText = 'PLAYING';
-        else if (data.state === 'GAME_OVER') stateEl.innerText = 'OVER';
-        else if (data.state === 'GAME_RESTART') stateEl.innerText = 'RESET';
-      }
-      if (startBtn) {
-        startBtn.disabled = !gameEnabled;
-        startBtn.style.opacity = gameEnabled ? '1' : '0.45';
-        if (data.state === 'GAME_PLAYING' || data.state === 'GAME_OVER' || (data.state === 'GAME_READY' && data.countdown)) {
-          startBtn.innerText = 'Restart Game';
-        } else {
-          startBtn.innerText = 'Start Game';
-        }
-      }
-
-      const sc = document.getElementById('game-score');
-      const bs = document.getElementById('game-best');
-      const sp = document.getElementById('game-speed');
-      const lv = document.getElementById('game-level');
-      const bl = document.getElementById('game-balls');
-      const ep = document.getElementById('game-ep');
-      const eps = document.getElementById('game-eps');
-      if (sc) sc.innerText = data.score + '/' + (data.target || 10);
-      const rt = document.getElementById('game-run-total');
-      if (rt) rt.innerText = 'Total: ' + (data.totalRun !== undefined ? data.totalRun : (data.score || 0));
-      if (bs) bs.innerText = data.best;
-      if (sp) sp.innerText = parseFloat(data.speed || 1).toFixed(2) + 'x';
-      if (lv) lv.innerText = data.level || 1;
-      if (bl) bl.innerText = (data.balls || 1) + '/3';
-      if (ep) ep.innerText = (data.ep || 0) + ' / ' + (data.aiWins || 0);
-      if (eps) eps.innerText = parseFloat(data.eps || 0).toFixed(2) + ' / ' + (data.knowledge || 0) + '%';
-
-      const setTxt = (id, val) => { const e = document.getElementById(id); if (e) e.innerText = val; };
-      const setBar = (id, pct) => {
-        const e = document.getElementById(id);
-        if (e) e.style.width = Math.max(0, Math.min(100, pct || 0)) + '%';
-      };
-
-      // Agent 1 (Tiny Neural Network Player)
-      setTxt('lv-dir', data.trayAction || 'CENTER');
-      setTxt('lv-know', (data.knowledge || 0) + '%');
-      setTxt('lv-cov', (data.coverage || 0) + '%');
-      setTxt('lv-uni', (data.uniformity || 0) + '%');
-      setBar('bar-know', data.knowledge);
-      setBar('bar-cov', data.coverage);
-      setBar('bar-uni', data.uniformity);
-      setTxt('lv-uball', '#' + (data.urgentBall || 1) + ' of ' + (data.balls || 1));
-      setTxt('lv-decms', (data.decisionMs || 40) + ' ms');
-      setTxt('lv-alpha', parseFloat(data.alpha !== undefined ? data.alpha : 0.008).toFixed(4));
-      setTxt('lv-gamma', parseFloat(data.gamma !== undefined ? data.gamma : 0.90).toFixed(2));
-      setTxt('lv-eps', parseFloat(data.eps !== undefined ? data.eps : 0.90).toFixed(3));
-      setTxt('lv-nnstep', data.nnSteps || 0);
-      setTxt('lv-nnloss', parseFloat(data.nnLoss || 0).toFixed(2));
-      setTxt('lv-ep', data.ep || 0);
-      setTxt('lv-wins', (data.aiWins || 0) + ' (' + (data.winRate || 0) + '%)');
-      setTxt('lv-catch', data.totalCatches || 0);
-      setTxt('lv-avgr', parseFloat(data.avgR || 0).toFixed(1));
-      setTxt('lv-lastr', parseFloat(data.lastEpR || 0).toFixed(1));
-      setTxt('lv-streak', data.winStreak || 0);
-      setTxt('lv-stag', (data.stagnation || 0) + ' ep');
-
-      // Agent 2 (Arena & Physics)
-      setTxt('lv-meta-act', data.metaAct || 'HOLD');
-      setTxt('lv-meta-cov', (data.metaCov || 0) + '%');
-      setBar('bar-mcov', data.metaCov);
-      setTxt('lv-meta-ep', data.metaEp || 0);
-      setTxt('lv-meta-eps', parseFloat(data.metaEps || 0.90).toFixed(3));
-      setTxt('lv-meta-r', parseFloat(data.metaAvgR || 0).toFixed(1));
-      setTxt('lv-fit', parseFloat(data.fitness || 0).toFixed(1));
-      setTxt('lv-balls', (data.balls || 1) + ' / 3');
-      setTxt('lv-lvl', data.level || 1);
-      setTxt('lv-pw', (data.paddleW || 3) + ' (' + (data.minTrayW || 1) + '–' + (data.maxTrayW || 3) + ')');
-      setTxt('lv-tight', (data.trayTight || 0) + '%');
-
-      // Agent 3 (Speed Controller — 20ms fast mult + 3-ep macro)
-      setTxt('lv-spd-fact', data.spdFastAct || 'MULT HOLD');
-      setTxt('lv-spd-fcov', (data.spdFastCov || 0) + '%');
-      setBar('bar-sfcov', data.spdFastCov);
-      setTxt('lv-spd-fep', data.spdFastEp || 0);
-      setTxt('lv-spd-feps', parseFloat(data.spdFastEps || 0.85).toFixed(3));
-      setTxt('lv-spd-fr', parseFloat(data.spdFastAvgR || 0).toFixed(2));
-      setTxt('lv-spd-ms', (data.spdMs || 20) + ' ms');
-      setTxt('lv-spd-act', data.spdAct || 'HOLD');
-      setTxt('lv-spd-cov', (data.spdCov || 0) + '%');
-      setBar('bar-scov', data.spdCov);
-      setTxt('lv-spd-ep', data.spdEp || 0);
-      setTxt('lv-spd-eps', parseFloat(data.spdEps || 0.90).toFixed(3));
-      setTxt('lv-spd-r', parseFloat(data.spdAvgR || 0).toFixed(1));
-      setTxt('lv-gspd', parseFloat(data.speed || 1).toFixed(2) + '×');
-      setTxt('lv-gear', parseFloat(data.trayGear || 1).toFixed(2) + '×');
-      setTxt('lv-pspd', parseFloat(data.paddleSpeed || 13).toFixed(1) + ' c/s');
-      setTxt('lv-effspd', parseFloat(data.trayEffSpd || 0).toFixed(1) + ' c/s');
-      setTxt('lv-maxspd', parseFloat(data.maxSpeed || 1).toFixed(2) + '×');
-      setTxt('lv-b3spd', parseFloat(data.best3Spd || 0).toFixed(2) + '×');
-
-      // Real-World Physics
-      setTxt('lv-grav', parseFloat(data.gravity || 9.81).toFixed(2) + ' m/s²');
-      setTxt('lv-bpos', parseFloat(data.ballX || 0).toFixed(1) + ', ' + parseFloat(data.ballY || 0).toFixed(1));
-      setTxt('lv-bvel', parseFloat(data.ballVx || 0).toFixed(1) + ', ' + parseFloat(data.ballVy || 0).toFixed(1));
-      setTxt('lv-spin', parseFloat(data.ballOmega || 0).toFixed(1) + ' r/s');
-      setTxt('lv-pvx', parseFloat(data.paddleVx || 0).toFixed(1) + ' c/s');
-      setTxt('lv-ivx', parseFloat(data.baseSpeed || 4.2).toFixed(1) + ' c/s');
-      setTxt('lv-ivy', parseFloat(data.initVy || -8.5).toFixed(1) + ' r/s');
-      setTxt('lv-wdamp', parseFloat(data.wallDamp !== undefined ? data.wallDamp : 0.99).toFixed(3));
-      setTxt('lv-prest', parseFloat(data.paddleRest !== undefined ? data.paddleRest : 1.00).toFixed(2));
-      setTxt('lv-brest', parseFloat(data.ballRest !== undefined ? data.ballRest : 0.90).toFixed(2));
-      setTxt('lv-pfric', parseFloat(data.paddleFric !== undefined ? data.paddleFric : 0.10).toFixed(2));
-      setTxt('lv-wfric', parseFloat(data.wallFric !== undefined ? data.wallFric : 0.08).toFixed(2));
-      setTxt('lv-blend', ((typeof data.reboundBlend === 'number') ? data.reboundBlend : 0) + '%');
-
-      // Session & Memory
-      setTxt('lv-state', data.state || 'CLOCK_MODE');
-      setTxt('lv-dec', data.aiDecision || 'PURE RL');
-      setTxt('lv-goal', (data.score || 0) + ' / ' + (data.target || 10));
-      setTxt('lv-run-total', data.totalRun !== undefined ? data.totalRun : (data.score || 0));
-      setTxt('lv-best', data.best || 0);
-      setTxt('lv-wr1', (data.wr1B || 0) + '% (' + (data.ep1B || 0) + ')');
-      setTxt('lv-wr2', (data.wr2B || 0) + '% (' + (data.ep2B || 0) + ')');
-      setTxt('lv-wr3', (data.wr3B || 0) + '% (' + (data.ep3B || 0) + ')');
-      setTxt('lv-exam', data.examMode ? 'EXAM (Greedy)' : 'TRAIN (Explore)');
-      setTxt('lv-stime', formatStageTime(data.stageSec || 0));
-      setTxt('lv-sep', String(data.stageEp || 0));
-      setTxt('lv-save', (data.saveBytes || 0) + ' B' + (data.saved ? ' (restored)' : ''));
-
-      if (typeof data.gravity === 'number') {
-        const gs = document.getElementById('game-grav-slider');
-        const gv = document.getElementById('game-grav-val');
-        if (gs && document.activeElement !== gs) { gs.value = data.gravity; gv.innerText = data.gravity.toFixed(2); }
-      }
-      if (typeof data.baseSpeed === 'number') {
-        const ss = document.getElementById('game-spd-slider');
-        const sv = document.getElementById('game-spd-val');
-        if (ss && document.activeElement !== ss) { ss.value = data.baseSpeed; sv.innerText = data.baseSpeed.toFixed(1); }
-      }
-      if (typeof data.paddleSpeed === 'number') {
-        const ts = document.getElementById('game-tray-slider');
-        const tv = document.getElementById('game-tray-val');
-        if (ts && document.activeElement !== ts) { ts.value = data.paddleSpeed; tv.innerText = data.paddleSpeed.toFixed(1); }
-      }
-
-      if (gameEnabled && !gamePollTimer) {
-        gamePollTimer = setInterval(pollGameStatus, 350);
-      } else if (!gameEnabled && gamePollTimer) {
-        clearInterval(gamePollTimer);
-        gamePollTimer = null;
-      }
-    }
-
-    function pollGameStatus() {
-      if (gamePollInFlight) return;
-      gamePollInFlight = true;
-      fetch('/game/status')
-        .then(r => r.json())
-        .then(data => updateGameUI(data))
-        .catch(() => {})
-        .finally(() => { gamePollInFlight = false; });
-    }
-
-    function toggleGameMode(enable) {
-      fetch('/game?mode=' + (enable ? '1' : '0'))
-        .then(r => r.json())
-        .then(data => updateGameUI(data))
-        .catch(() => alert('Could not reach clock'));
-    }
-
-    function trainRL(eps) {
-      const btn = document.getElementById('game-train-btn');
-      if (btn) { btn.disabled = true; btn.innerText = 'Training...'; }
-      fetch('/game?train=' + parseInt(eps))
-        .then(r => r.json())
-        .then(data => updateGameUI(data))
-        .catch(() => {})
-        .finally(() => { if (btn) { btn.disabled = false; btn.innerText = '⚡ Train +25 Ep'; } });
-    }
-
-    function resetRL() {
-      if (!confirm('Reset the AI brain and start learning from Level 1 (0 episodes)?')) return;
-      fetch('/game?reset_ai=1')
-        .then(r => r.json())
-        .then(data => updateGameUI(data))
-        .catch(() => {});
-    }
-
-    function gameStart() {
-      if (!gameEnabled) return;
-      fetch('/game?action=start')
-        .then(r => r.json())
-        .then(data => updateGameUI(data))
-        .catch(() => {});
-    }
-
-    function gameApplyTuning() {
-      const g = document.getElementById('game-grav-slider').value;
-      const s = document.getElementById('game-spd-slider').value;
-      const p = document.getElementById('game-tray-slider').value;
-      fetch('/game/config?gravity=' + encodeURIComponent(g) + '&baseSpeed=' + encodeURIComponent(s) + '&paddleSpeed=' + encodeURIComponent(p))
-        .then(r => r.json())
-        .then(data => updateGameUI(data))
-        .catch(() => {});
-    }
-
-    function gameResetTuning() {
-      fetch('/game/config?reset=1')
-        .then(r => r.json())
-        .then(data => updateGameUI(data))
-        .catch(() => {});
-    }
-
-    function fmtBytes(b) {
-      b = b || 0;
-      if (b >= 1048576) return (b / 1048576).toFixed(2) + ' MB';
-      if (b >= 1024) return (b / 1024).toFixed(1) + ' KB';
-      return b + ' B';
-    }
-
-    function pollSysStatus() {
-      fetch('/sys/status')
-        .then(r => r.json())
-        .then(d => {
-          const s = (id, v) => { const e = document.getElementById(id); if (e) e.innerText = v; };
-          const b = (id, p) => { const e = document.getElementById(id); if (e) e.style.width = Math.max(0, Math.min(100, p || 0)) + '%'; };
-          s('sys-mode', d.mode || 'CLOCK');
-          s('sys-cpu', parseFloat(d.cpuPct || 0).toFixed(1) + '%');
-          b('bar-sys-cpu', d.cpuPct || 0);
-          s('sys-mhz', (d.cpuMhz || 0) + ' MHz');
-          s('sys-temp', parseFloat(d.tempC || 0).toFixed(1) + ' °C');
-          const ramPct = d.ramTotal ? Math.round((d.ramUsed * 100) / d.ramTotal) : 0;
-          s('sys-ram-pct', ramPct + '%');
-          b('bar-sys-ram', ramPct);
-          s('sys-ram', fmtBytes(d.ramUsed) + ' / ' + fmtBytes(d.ramTotal));
-          s('sys-ram-min', fmtBytes(d.ramMinFree));
-          s('sys-ram-blk', fmtBytes(d.ramMaxBlk));
-          const romPct = d.romMax ? Math.round((d.romUsed * 100) / d.romMax) : 0;
-          s('sys-rom-pct', romPct + '%');
-          b('bar-sys-rom', romPct);
-          s('sys-rom', fmtBytes(d.romUsed) + ' / ' + fmtBytes(d.romMax));
-          s('sys-flash', fmtBytes(d.flashTotal));
-          s('sys-spiffs', d.spiffsTotal ? (fmtBytes(d.spiffsUsed) + ' / ' + fmtBytes(d.spiffsTotal)) : 'N/A');
-          s('sys-wifi-pct', (d.wifiOk ? d.wifiPct + '%' : 'OFF'));
-          b('bar-sys-wifi', d.wifiOk ? d.wifiPct : 0);
-          s('sys-rssi', d.wifiOk ? (d.rssi + ' dBm') : 'OFF');
-          s('sys-ip', d.wifiOk ? ('Ch' + d.ch + ' ' + d.ip) : '--');
-          s('sys-inet', fmtBytes(d.inetRx) + ' / ' + fmtBytes(d.inetTx));
-          s('sys-lan', fmtBytes(d.lanTx));
-          s('sys-rate', fmtBytes(Math.round(d.netRate || 0)) + '/s');
-        })
-        .catch(() => {});
-    }
-
-    syncStatus();
-    pollGameStatus();
-    pollSysStatus();
-    setInterval(() => { syncStatus(); pollSysStatus(); }, 2000);
-  </script>
-</body>
-</html>
-)rawhtml";
 
 void enterDeepSleep(unsigned long sleepSeconds); // forward declaration
 void checkNightDeepSleep(); // forward declaration
@@ -1491,30 +207,6 @@ void getTemperature(); // forward declaration
 void getAQI(); // forward declaration
 void getHoliday(); // forward declaration
 
-bool resolveRootToken(const String &tok, const String &uptimeStr, String &out) {
-  if (tok == "UPTIME") { out = uptimeStr; return true; }
-  if (tok == "POWER_CHECKED") { out = displayPower ? "checked" : ""; return true; }
-  if (tok == "C12H_CHECKED") { out = show12HourClock ? "checked" : ""; return true; }
-  if (tok == "C24H_CHECKED") { out = show24HourClock ? "checked" : ""; return true; }
-  if (tok == "DATE_CHECKED") { out = showDate ? "checked" : ""; return true; }
-  if (tok == "WEATHER_CHECKED") { out = showWeather ? "checked" : ""; return true; }
-  if (tok == "HOLIDAY_CHECKED") { out = showHoliday ? "checked" : ""; return true; }
-  if (tok == "BUCKETS_CHECKED") { out = showBuckets ? "checked" : ""; return true; }
-  if (tok == "SW_SHOW_CHECKED") { out = showStopwatch ? "checked" : ""; return true; }
-  if (tok == "CUSTOM_CHECKED") { out = showCustomText ? "checked" : ""; return true; }
-  if (tok == "CUSTOM_TEXT") { out = customText; return true; }
-  if (tok == "AUTO_BRIGHT_CHECKED") { out = autoBrightness ? "checked" : ""; return true; }
-  if (tok == "BRIGHTNESS_VAL") { out = String(manualBrightness); return true; }
-  if (tok == "BRIGHTNESS_DISABLED") { out = autoBrightness ? "disabled" : ""; return true; }
-  if (tok == "DEEP_SLEEP_CHECKED") { out = enableDeepSleep ? "checked" : ""; return true; }
-  if (tok == "DS_START") { out = String(deepSleepStart); return true; }
-  if (tok == "DS_END") { out = String(deepSleepEnd); return true; }
-  if (tok == "GAME_MODE_CHECKED") { out = gameModeEnabled ? "checked" : ""; return true; }
-  if (tok == "GAME_AUTOPLAY_CHECKED") { out = ballGame.isAutoPlay() ? "checked" : ""; return true; }
-  if (tok == "GAME_BEST_SCORE") { out = String(ballGame.getHighScore()); return true; }
-  return false;
-}
-
 void handleRoot() {
   unsigned long uptimeMillis = millis();
   unsigned long days = uptimeMillis / 86400000;
@@ -1522,54 +214,11 @@ void handleRoot() {
   unsigned long mins = (uptimeMillis / 60000) % 60;
   unsigned long secs = (uptimeMillis / 1000) % 60;
   String uptimeStr = String(days) + "d " + String(hours) + "h " + String(mins) + "m " + String(secs) + "s";
-
-  // Stream ROOT_HTML in 1 KB chunks to avoid a 36 KB heap allocation on ESP32-C3
-  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
-  server.send(200, "text/html; charset=UTF-8", "");
-
-  const char *p = ROOT_HTML;
-  const size_t chunkMax = 1024;
-  String chunk;
-  chunk.reserve(chunkMax + 32);
-
-  while (*p != '\0') {
-    if (*p == '%') {
-      const char *q = p + 1;
-      while (*q != '\0' && *q != '%' && (q - p) < 28 &&
-             ((*q >= 'A' && *q <= 'Z') || (*q >= '0' && *q <= '9') || *q == '_')) {
-        q++;
-      }
-      if (*q == '%' && q > p + 1) {
-        char tokBuf[32];
-        size_t tokLen = (size_t)(q - p - 1);
-        memcpy(tokBuf, p + 1, tokLen);
-        tokBuf[tokLen] = '\0';
-        String val;
-        if (resolveRootToken(String(tokBuf), uptimeStr, val)) {
-          if (chunk.length() + val.length() > chunkMax && chunk.length() > 0) {
-            sysMonitor.addLanTx(chunk.length());
-            server.sendContent(chunk);
-            chunk = "";
-          }
-          chunk += val;
-          p = q + 1;
-          continue;
-        }
-      }
-    }
-    chunk += *p;
-    p++;
-    if (chunk.length() >= chunkMax) {
-      sysMonitor.addLanTx(chunk.length());
-      server.sendContent(chunk);
-      chunk = "";
-    }
-  }
-  if (chunk.length() > 0) {
-    sysMonitor.addLanTx(chunk.length());
-    server.sendContent(chunk);
-  }
-  server.sendContent("");
+  String json = "{\"ok\":true,\"device\":\"ESP32-C3 NTP Clock\",\"ip\":\"" + WiFi.localIP().toString() + "\",\"uptime\":\"" + uptimeStr + "\"}";
+  sysMonitor.addLanTx(json.length());
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", json);
 }
 
 void handleUpdate() {
@@ -1660,6 +309,34 @@ void handleUpdate() {
     EEPROM.commit();
     updateBrightness();
     checkNightDeepSleep();
+  }
+
+  if (server.hasArg("json")) {
+    String escaped = customText;
+    escaped.replace("\\", "\\\\");
+    escaped.replace("\"", "\\\"");
+    String json;
+    json.reserve(320);
+    json += "{\"power\":" + String(displayPower ? "true" : "false");
+    json += ",\"show12h\":" + String(show12HourClock ? "true" : "false");
+    json += ",\"show24h\":" + String(show24HourClock ? "true" : "false");
+    json += ",\"showDate\":" + String(showDate ? "true" : "false");
+    json += ",\"showWeather\":" + String(showWeather ? "true" : "false");
+    json += ",\"showHoliday\":" + String(showHoliday ? "true" : "false");
+    json += ",\"showBuckets\":" + String(showBuckets ? "true" : "false");
+    json += ",\"showCustomText\":" + String(showCustomText ? "true" : "false");
+    json += ",\"customText\":\"" + escaped + "\"";
+    json += ",\"autoBrightness\":" + String(autoBrightness ? "true" : "false");
+    json += ",\"manualBrightness\":" + String(manualBrightness);
+    json += ",\"enableDeepSleep\":" + String(enableDeepSleep ? "true" : "false");
+    json += ",\"deepSleepStart\":" + String(deepSleepStart);
+    json += ",\"deepSleepEnd\":" + String(deepSleepEnd);
+    json += "}";
+    sysMonitor.addLanTx(json.length());
+    server.sendHeader("Access-Control-Allow-Origin", "*");
+    server.sendHeader("Cache-Control", "no-store");
+    server.send(200, "application/json", json);
+    return;
   }
 
   server.sendHeader("Location", "/");
@@ -1874,6 +551,189 @@ void handleSysStatus() {
   sysMonitor.addLanTx(sj.length());
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.send(200, "application/json", sj);
+}
+
+void handleSettings() {
+  String escaped = customText;
+  escaped.replace("\\", "\\\\");
+  escaped.replace("\"", "\\\"");
+  String json;
+  json.reserve(320);
+  json += "{\"power\":" + String(displayPower ? "true" : "false");
+  json += ",\"show12h\":" + String(show12HourClock ? "true" : "false");
+  json += ",\"show24h\":" + String(show24HourClock ? "true" : "false");
+  json += ",\"showDate\":" + String(showDate ? "true" : "false");
+  json += ",\"showWeather\":" + String(showWeather ? "true" : "false");
+  json += ",\"showHoliday\":" + String(showHoliday ? "true" : "false");
+  json += ",\"showBuckets\":" + String(showBuckets ? "true" : "false");
+  json += ",\"showCustomText\":" + String(showCustomText ? "true" : "false");
+  json += ",\"customText\":\"" + escaped + "\"";
+  json += ",\"autoBrightness\":" + String(autoBrightness ? "true" : "false");
+  json += ",\"manualBrightness\":" + String(manualBrightness);
+  json += ",\"enableDeepSleep\":" + String(enableDeepSleep ? "true" : "false");
+  json += ",\"deepSleepStart\":" + String(deepSleepStart);
+  json += ",\"deepSleepEnd\":" + String(deepSleepEnd);
+  json += "}";
+  sysMonitor.addLanTx(json.length());
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", json);
+}
+
+// =======================================================================
+// Dynamic Holidays & Permanent Friends' Birthdays (SPIFFS CSV storage)
+//   /holidays.csv  -> auto-synced public holidays (safe to overwrite)
+//   /birthdays.csv -> permanent friends' birthdays (never overwritten by sync)
+// Format per line: DAY,MONTH,NAME (optional #YEAR=2026 header in holidays.csv)
+// =======================================================================
+#define HOLIDAYS_FILE  "/holidays.csv"
+#define BIRTHDAYS_FILE "/birthdays.csv"
+
+static int syncedHolidayYear = 0;
+
+bool ensureSpiffsReady() {
+  static bool mounted = false;
+  if (mounted) return true;
+  if (!SPIFFS.begin(true)) {
+    Serial.println("[CAL] SPIFFS mount failed!");
+    return false;
+  }
+  mounted = true;
+  return true;
+}
+
+void seedDefaultBirthdaysIfMissing() {
+  if (!ensureSpiffsReady()) return;
+  if (SPIFFS.exists(BIRTHDAYS_FILE)) return;
+  File f = SPIFFS.open(BIRTHDAYS_FILE, "w");
+  if (!f) return;
+  // Permanent friends' birthdays kept intact across dynamic holiday updates
+  f.print("17,2,Santanu\n");
+  f.print("19,3,Ajay\n");
+  f.print("30,9,Ayan\n");
+  f.print("16,12,Aniket\n");
+  f.close();
+  Serial.println("[CAL] Seeded /birthdays.csv with friends' birthdays.");
+}
+
+String jsonEscapeStr(const String &in) {
+  String out;
+  out.reserve(in.length() + 4);
+  for (size_t i = 0; i < in.length(); i++) {
+    char c = in[i];
+    if (c == '\\') out += "\\\\";
+    else if (c == '"') out += "\\\"";
+    else if (c == '\r' || c == '\n') continue;
+    else out += c;
+  }
+  return out;
+}
+
+bool parseCsvEventLine(const String &rawLine, int &day, int &month, String &name) {
+  String line = rawLine;
+  line.trim();
+  if (line.length() == 0 || line.startsWith("#")) return false;
+  int c1 = line.indexOf(',');
+  if (c1 <= 0) return false;
+  int c2 = line.indexOf(',', c1 + 1);
+  if (c2 <= c1 + 1) return false;
+  day = line.substring(0, c1).toInt();
+  month = line.substring(c1 + 1, c2).toInt();
+  name = line.substring(c2 + 1);
+  name.trim();
+  if (day < 1 || day > 31 || month < 1 || month > 12 || name.length() == 0) return false;
+  return true;
+}
+
+String csvFileToJsonArray(const char *path, int *outYear) {
+  String arr = "[";
+  if (!ensureSpiffsReady() || !SPIFFS.exists(path)) return "[]";
+  File f = SPIFFS.open(path, "r");
+  if (!f) return "[]";
+  bool first = true;
+  while (f.available()) {
+    String line = f.readStringUntil('\n');
+    line.trim();
+    if (outYear && line.startsWith("#YEAR=")) {
+      *outYear = line.substring(6).toInt();
+      continue;
+    }
+    int d = 0, m = 0;
+    String n;
+    if (!parseCsvEventLine(line, d, m, n)) continue;
+    if (!first) arr += ",";
+    first = false;
+    arr += "{\"day\":" + String(d) + ",\"month\":" + String(m) + ",\"name\":\"" + jsonEscapeStr(n) + "\"}";
+  }
+  f.close();
+  arr += "]";
+  return arr;
+}
+
+void handleCorsOptions() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+  server.send(204);
+}
+
+void handleGetEvents() {
+  seedDefaultBirthdaysIfMissing();
+  int yr = 0;
+  String holidaysJson = csvFileToJsonArray(HOLIDAYS_FILE, &yr);
+  if (yr > 0) syncedHolidayYear = yr;
+  String birthdaysJson = csvFileToJsonArray(BIRTHDAYS_FILE, nullptr);
+
+  String json;
+  json.reserve(holidaysJson.length() + birthdaysJson.length() + 96);
+  json += "{\"year\":" + String(yr);
+  json += ",\"hasSyncedHolidays\":" + String(SPIFFS.exists(HOLIDAYS_FILE) ? "true" : "false");
+  json += ",\"holidays\":" + holidaysJson;
+  json += ",\"birthdays\":" + birthdaysJson;
+  json += "}";
+
+  sysMonitor.addLanTx(json.length());
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", json);
+}
+
+void handleSaveHolidays() {
+  if (!ensureSpiffsReady()) {
+    server.sendHeader("Access-Control-Allow-Origin", "*");
+    server.send(500, "application/json", "{\"ok\":false,\"error\":\"SPIFFS mount failed\"}");
+    return;
+  }
+  String body = server.arg("plain");
+  File f = SPIFFS.open(HOLIDAYS_FILE, "w");
+  if (!f) {
+    server.sendHeader("Access-Control-Allow-Origin", "*");
+    server.send(500, "application/json", "{\"ok\":false,\"error\":\"Write failed\"}");
+    return;
+  }
+  f.print(body);
+  f.close();
+  getHoliday();
+  handleGetEvents();
+}
+
+void handleSaveBirthdays() {
+  if (!ensureSpiffsReady()) {
+    server.sendHeader("Access-Control-Allow-Origin", "*");
+    server.send(500, "application/json", "{\"ok\":false,\"error\":\"SPIFFS mount failed\"}");
+    return;
+  }
+  String body = server.arg("plain");
+  File f = SPIFFS.open(BIRTHDAYS_FILE, "w");
+  if (!f) {
+    server.sendHeader("Access-Control-Allow-Origin", "*");
+    server.send(500, "application/json", "{\"ok\":false,\"error\":\"Write failed\"}");
+    return;
+  }
+  f.print(body);
+  f.close();
+  getHoliday();
+  handleGetEvents();
 }
 
 void showStaticIP(String ip) {
@@ -2164,6 +1024,12 @@ void setup() {
   server.on("/game/status", handleGameStatus);
   server.on("/game/config", handleGameConfig);
   server.on("/sys/status", handleSysStatus);
+  server.on("/settings", handleSettings);
+  server.on("/events", HTTP_GET, handleGetEvents);
+  server.on("/holidays", HTTP_POST, handleSaveHolidays);
+  server.on("/holidays", HTTP_OPTIONS, handleCorsOptions);
+  server.on("/birthdays", HTTP_POST, handleSaveBirthdays);
+  server.on("/birthdays", HTTP_OPTIONS, handleCorsOptions);
   server.begin();
   Serial.println("HTTP server started");
 
@@ -3240,29 +2106,66 @@ void getHoliday() {
   holidayToday = "";
   holidayDescription = "";
 
-  Serial.print("Checking local holiday for: ");
+  Serial.print("Checking holidays & birthdays for: ");
   Serial.print(currentDay);
   Serial.print("/");
   Serial.println(currentMonth);
 
-  for (int i = 0; i < holidayCount; i++) {
-    if (holidays[i].day == currentDay && holidays[i].month == currentMonth) {
-      Serial.print("Match found! Name: ");
-      Serial.println(holidays[i].name);
+  seedDefaultBirthdaysIfMissing();
 
-      if (holidays[i].isHoliday) {
-        holidayToday = "   Holiday: " + String(holidays[i].name);
-      } else {
-        holidayToday = "   Birthday: " + String(holidays[i].name);
+  String matchedHolidays = "";
+  String matchedBirthdays = "";
+
+  // 1) Check dynamic public holidays in /holidays.csv (synced from React website)
+  if (ensureSpiffsReady() && SPIFFS.exists(HOLIDAYS_FILE)) {
+    File hf = SPIFFS.open(HOLIDAYS_FILE, "r");
+    if (hf) {
+      while (hf.available()) {
+        int d = 0, m = 0;
+        String n;
+        if (parseCsvEventLine(hf.readStringUntil('\n'), d, m, n) &&
+            d == currentDay && m == currentMonth) {
+          if (matchedHolidays.length() > 0) matchedHolidays += " & ";
+          matchedHolidays += n;
+        }
       }
-      break;
+      hf.close();
     }
   }
 
+  // 2) Always check permanent friends' birthdays in /birthdays.csv (NEVER overwritten by holiday sync)
+  if (ensureSpiffsReady() && SPIFFS.exists(BIRTHDAYS_FILE)) {
+    File bf = SPIFFS.open(BIRTHDAYS_FILE, "r");
+    if (bf) {
+      while (bf.available()) {
+        int d = 0, m = 0;
+        String n;
+        if (parseCsvEventLine(bf.readStringUntil('\n'), d, m, n) &&
+            d == currentDay && m == currentMonth) {
+          if (matchedBirthdays.length() > 0) matchedBirthdays += " & ";
+          matchedBirthdays += n;
+          if (!n.endsWith("Birthday") && !n.endsWith("birthday")) {
+            matchedBirthdays += " Birthday";
+          }
+        }
+      }
+      bf.close();
+    }
+  }
+
+  // Combine both if a holiday and a friend's birthday land on the same day!
+  if (matchedHolidays.length() > 0 && matchedBirthdays.length() > 0) {
+    holidayToday = "   Holiday: " + matchedHolidays + " | Birthday: " + matchedBirthdays;
+  } else if (matchedHolidays.length() > 0) {
+    holidayToday = "   Holiday: " + matchedHolidays;
+  } else if (matchedBirthdays.length() > 0) {
+    holidayToday = "   Birthday: " + matchedBirthdays;
+  }
+
   if (holidayToday.length() > 0) {
-    Serial.println("Local Event Found!");
+    Serial.println("Event today: " + holidayToday);
   } else {
-    Serial.println("No local event today.");
+    Serial.println("No holiday or birthday today.");
   }
 }
 
