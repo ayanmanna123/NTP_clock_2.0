@@ -67,9 +67,15 @@ export default function App() {
   const [snapshots, setSnapshots] = useState([])
   const [totalInRange, setTotalInRange] = useState(0)
   const [analyticsRange, setAnalyticsRange] = useState("24h")
-  const [autoLogDb, setAutoLogDb] = useState(false)
+  const [autoLogDb, setAutoLogDb] = useState(() => {
+    try {
+      return localStorage.getItem("chronoloop_auto_log_db") === "1"
+    } catch {
+      return false
+    }
+  })
   const [wsLive, setWsLive] = useState(false)
-  const [secondsToNextSave, setSecondsToNextSave] = useState(1800)
+  const [secondsToNextSave, setSecondsToNextSave] = useState(900)
   const [savingSnapshot, setSavingSnapshot] = useState(false)
   const [loadingAnalytics, setLoadingAnalytics] = useState(false)
 
@@ -77,6 +83,16 @@ export default function App() {
   const swBaseRef = useRef(0)
   const toastTimeoutRef = useRef(null)
   const gameStatusRef = useRef(null)
+  const nextAutoSaveAtRef = useRef(0)
+  const autoSaveInFlightRef = useRef(false)
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("chronoloop_auto_log_db", autoLogDb ? "1" : "0")
+    } catch {
+      // ignore storage errors
+    }
+  }, [autoLogDb])
 
   useEffect(() => {
     gameStatusRef.current = gameStatus
@@ -225,7 +241,8 @@ export default function App() {
       setSavingSnapshot(true)
       try {
         await backendClient.postSnapshot(latest, espUrl)
-        setSecondsToNextSave(1800)
+        nextAutoSaveAtRef.current = Date.now() + 900 * 1000
+        setSecondsToNextSave(900)
         await refreshAnalytics()
         if (!silent) flashToast("Saved live game snapshot to MongoDB!")
       } catch {
@@ -315,17 +332,25 @@ export default function App() {
     }
   }, [backendUrl])
 
-  // Automatic 30-minute POST to MongoDB whenever enabled & connected to ESP32
+  // Automatic 15-minute POST to MongoDB whenever enabled & connected to ESP32
   useEffect(() => {
-    if (!autoLogDb || !isConnected) return
+    if (!autoLogDb || !isConnected) {
+      nextAutoSaveAtRef.current = 0
+      return
+    }
+    if (!nextAutoSaveAtRef.current) {
+      nextAutoSaveAtRef.current = Date.now() + 900 * 1000
+    }
     const tick = setInterval(() => {
-      setSecondsToNextSave((prev) => {
-        if (prev <= 1) {
-          saveGameSnapshot(true)
-          return 1800
-        }
-        return prev - 1
-      })
+      const remainingSec = Math.max(0, Math.ceil((nextAutoSaveAtRef.current - Date.now()) / 1000))
+      setSecondsToNextSave(remainingSec)
+      if (remainingSec <= 0 && !autoSaveInFlightRef.current && gameStatusRef.current) {
+        autoSaveInFlightRef.current = true
+        nextAutoSaveAtRef.current = Date.now() + 900 * 1000
+        saveGameSnapshot(true).finally(() => {
+          autoSaveInFlightRef.current = false
+        })
+      }
     }, 1000)
     return () => clearInterval(tick)
   }, [autoLogDb, isConnected, saveGameSnapshot])
@@ -590,7 +615,8 @@ export default function App() {
           await backendClient.clearSnapshots()
           setSnapshots([])
           setTotalInRange(0)
-          setSecondsToNextSave(1800)
+          nextAutoSaveAtRef.current = Date.now() + 900 * 1000
+          setSecondsToNextSave(900)
           await refreshAnalytics()
           flashToast("AI brain reset to Level 1 and all MongoDB history cleared!")
         } catch {

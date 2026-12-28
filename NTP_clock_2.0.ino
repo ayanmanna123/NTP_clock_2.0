@@ -183,13 +183,23 @@ bool gameClockForceRedraw = false;
 const char *ssid = "aniket_4g";       // SSID of local network
 const char *password = "kolkata2003"; // Password on network
 
-// Direct ESP32 -> Render/MongoDB telemetry POST (every 30 minutes)
+// Direct ESP32 -> Render/MongoDB telemetry POST (every 15 minutes)
 // Paste your deployed Render endpoint here, e.g.:
 //   "https://your-service.onrender.com/api/game-snapshots"
 // Leave empty "" to disable direct uploads from the ESP32.
 const char *telemetryEndpoint = "https://ntp-clock-2-0.onrender.com/api/game-snapshots";
-const unsigned long TELEMETRY_INTERVAL_MS = 30UL * 60UL * 1000UL; // 30 minutes
-unsigned long lastTelemetryPostMs = 0;
+const unsigned long TELEMETRY_INTERVAL_MS   = 15UL * 60UL * 1000UL; // 15 minutes after HTTP 2xx
+const unsigned long TELEMETRY_RETRY_MS      = 60UL * 1000UL;        // Retry in 60s after failure (lets Render finish waking)
+const unsigned long TELEMETRY_SLOW_RETRY_MS = 5UL * 60UL * 1000UL;  // Back off to 5m after repeated failures
+const unsigned long TELEMETRY_BOOT_DELAY_MS = 15UL * 1000UL;        // Let NTP/game settle after boot
+const uint8_t TELEMETRY_MAX_FAST_RETRIES    = 5;
+unsigned long lastTelemetryAttemptMs = 0;
+unsigned long telemetryWaitMs = 0;
+unsigned long lastTelemetryOkMs = 0;
+bool telemetryBooted = false;
+uint8_t telemetryFailCount = 0;
+int lastTelemetryHttpCode = 0;
+String lastTelemetryStatus = "pending";
 
 // =======================================================================
 
@@ -767,6 +777,33 @@ void handleSaveBirthdays() {
   handleGetEvents();
 }
 
+void handleTelemetryStatus() {
+  unsigned long nowMs = millis();
+  long nextInSec = 0;
+  if (telemetryBooted) {
+    unsigned long elapsed = nowMs - lastTelemetryAttemptMs;
+    nextInSec = (elapsed < telemetryWaitMs) ? (long)((telemetryWaitMs - elapsed) / 1000UL) : 0L;
+  }
+  long lastOkAgoSec = (lastTelemetryOkMs > 0) ? (long)((nowMs - lastTelemetryOkMs) / 1000UL) : -1L;
+
+  String json;
+  json.reserve(256);
+  json += "{\"endpoint\":\"" + jsonEscapeStr(String(telemetryEndpoint)) + "\"";
+  json += ",\"lastHttpCode\":" + String(lastTelemetryHttpCode);
+  json += ",\"lastStatus\":\"" + jsonEscapeStr(lastTelemetryStatus) + "\"";
+  json += ",\"failCount\":" + String(telemetryFailCount);
+  json += ",\"nextInSec\":" + String(nextInSec);
+  json += ",\"lastOkAgoSec\":" + String(lastOkAgoSec);
+  json += ",\"freeHeap\":" + String(ESP.getFreeHeap());
+  json += ",\"maxBlock\":" + String(ESP.getMaxAllocHeap());
+  json += "}";
+
+  sysMonitor.addLanTx(json.length());
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Cache-Control", "no-store");
+  server.send(200, "application/json", json);
+}
+
 void showStaticIP(String ip) {
   clr();
   int totalWidth = 0;
@@ -1055,6 +1092,7 @@ void setup() {
   server.on("/game/status", handleGameStatus);
   server.on("/game/config", handleGameConfig);
   server.on("/sys/status", handleSysStatus);
+  server.on("/telemetry/status", handleTelemetryStatus);
   server.on("/settings", handleSettings);
   server.on("/events", HTTP_GET, handleGetEvents);
   server.on("/holidays", HTTP_POST, handleSaveHolidays);
@@ -1092,18 +1130,34 @@ byte del = 0;
 void maybePostGameSnapshot() {
   if (telemetryEndpoint[0] == '\0') return;
   if (WiFi.status() != WL_CONNECTED) return;
+
   unsigned long nowMs = millis();
-  if (lastTelemetryPostMs != 0 && (nowMs - lastTelemetryPostMs) < TELEMETRY_INTERVAL_MS) {
+  if (!telemetryBooted) {
+    telemetryBooted = true;
+    lastTelemetryAttemptMs = nowMs;
+    telemetryWaitMs = TELEMETRY_BOOT_DELAY_MS;
     return;
   }
-  lastTelemetryPostMs = nowMs;
+  if ((nowMs - lastTelemetryAttemptMs) < telemetryWaitMs) {
+    return;
+  }
 
   String url = String(telemetryEndpoint);
   bool isHttps = url.startsWith("https://");
 
-  // Guard ESP32-C3 heap before opening a TLS handshake
-  if (isHttps && ESP.getFreeHeap() < 55000) {
-    Serial.printf("[TELEM] Skipped HTTPS POST (low heap: %u B)\n", ESP.getFreeHeap());
+  // Guard ESP32-C3 heap before opening a TLS handshake (retry soon instead of waiting 15m)
+  uint32_t freeHeap = ESP.getFreeHeap();
+  uint32_t maxBlock = ESP.getMaxAllocHeap();
+  if (isHttps && (freeHeap < 45000 || maxBlock < 20000)) {
+    telemetryFailCount++;
+    lastTelemetryHttpCode = -100;
+    lastTelemetryStatus = "low_heap (" + String(freeHeap) + "B, maxBlk " + String(maxBlock) + "B)";
+    lastTelemetryAttemptMs = millis();
+    telemetryWaitMs = (telemetryFailCount <= TELEMETRY_MAX_FAST_RETRIES)
+                        ? TELEMETRY_RETRY_MS
+                        : TELEMETRY_SLOW_RETRY_MS;
+    Serial.printf("[TELEM] Skipped HTTPS POST: %s; retrying in %lus\n",
+                  lastTelemetryStatus.c_str(), telemetryWaitMs / 1000UL);
     return;
   }
 
@@ -1115,31 +1169,71 @@ void maybePostGameSnapshot() {
   body += "\",\"data\":";
   body += gameJson;
   body += "}";
+  gameJson = ""; // Free temporary buffer before TLS handshake
+
+  // Guard against invalid JSON tokens from non-finite floats (Arduino emits nan/inf)
+  body.replace(":nan,", ":0,");
+  body.replace(":nan}", ":0}");
+  body.replace(":-nan,", ":0,");
+  body.replace(":-nan}", ":0}");
+  body.replace(":inf,", ":0,");
+  body.replace(":inf}", ":0}");
+  body.replace(":-inf,", ":0,");
+  body.replace(":-inf}", ":0}");
 
   HTTPClient http;
-  http.setTimeout(4000);
+  http.setReuse(false);
+  http.setConnectTimeout(10000); // 10s TCP connect timeout
+  http.setTimeout(15000);        // 15s read timeout (covers warm & waking Render)
   int httpCode = -1;
+  bool began = false;
 
   if (isHttps) {
     WiFiClientSecure secureClient;
     secureClient.setInsecure(); // Render HTTPS endpoint
-    if (http.begin(secureClient, url)) {
+    secureClient.setHandshakeTimeout(15); // seconds
+    began = http.begin(secureClient, url);
+    if (began) {
       http.addHeader("Content-Type", "application/json");
+      http.addHeader("Connection", "close");
       httpCode = http.POST(body);
       http.end();
     }
+    secureClient.stop();
   } else {
     WiFiClient plainClient;
-    if (http.begin(plainClient, url)) {
+    began = http.begin(plainClient, url);
+    if (began) {
       http.addHeader("Content-Type", "application/json");
+      http.addHeader("Connection", "close");
       httpCode = http.POST(body);
       http.end();
     }
+    plainClient.stop();
   }
 
   sysMonitor.addInetTx(body.length());
-  Serial.printf("[TELEM] POST %s -> HTTP %d (%u B)\n",
-                telemetryEndpoint, httpCode, (unsigned)body.length());
+  lastTelemetryHttpCode = httpCode;
+  lastTelemetryAttemptMs = millis();
+
+  if (began && httpCode >= 200 && httpCode < 300) {
+    telemetryFailCount = 0;
+    lastTelemetryOkMs = lastTelemetryAttemptMs;
+    telemetryWaitMs = TELEMETRY_INTERVAL_MS; // Full 15m wait ONLY after HTTP 2xx success
+    lastTelemetryStatus = "ok";
+    Serial.printf("[TELEM] POST OK -> HTTP %d (%u B), next in %lum\n",
+                  httpCode, (unsigned)body.length(), TELEMETRY_INTERVAL_MS / 60000UL);
+  } else {
+    telemetryFailCount++;
+    telemetryWaitMs = (telemetryFailCount <= TELEMETRY_MAX_FAST_RETRIES)
+                        ? TELEMETRY_RETRY_MS
+                        : TELEMETRY_SLOW_RETRY_MS;
+    String errDetail = began ? http.errorToString(httpCode) : String("begin_failed");
+    lastTelemetryStatus = errDetail;
+    Serial.printf("[TELEM] POST FAILED -> HTTP %d (%s, fail #%u, heap=%u/%u B), retrying in %lus\n",
+                  httpCode, errDetail.c_str(), telemetryFailCount,
+                  ESP.getFreeHeap(), ESP.getMaxAllocHeap(), telemetryWaitMs / 1000UL);
+  }
 }
 
 void loop() {

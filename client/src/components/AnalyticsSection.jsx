@@ -362,7 +362,7 @@ export function AnalyticsSection({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <CardTitle className="flex items-center gap-2 text-base">
-                <TrendingUp className="size-4" /> Auto-Log Every 30 Minutes
+                <TrendingUp className="size-4" /> Auto-Log Every 15 Minutes
               </CardTitle>
               <CardDescription>
                 Posts the complete <code className="font-mono">/game/status</code> payload to{" "}
@@ -371,7 +371,7 @@ export function AnalyticsSection({
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-2 rounded-full border border-black/12 bg-white px-3 py-1.5 text-xs font-bold">
-                <span>Auto-post 30m</span>
+                <span>Auto-post 15m</span>
                 <Switch checked={autoLogDb} onCheckedChange={onAutoLogDbChange} />
               </div>
               {autoLogDb && isConnected && hasGameData && dbOnline && (

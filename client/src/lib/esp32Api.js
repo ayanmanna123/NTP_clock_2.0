@@ -27,7 +27,7 @@ export function createBackendClient(baseUrl) {
   return {
     base,
     getHealth: async () => {
-      const res = await fetchWithTimeout(`${base}/api/health`, {}, 3000);
+      const res = await fetchWithTimeout(`${base}/api/health`, {}, 15000);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.json();
     },
@@ -35,7 +35,7 @@ export function createBackendClient(baseUrl) {
       const res = await fetchWithTimeout(
         `${base}/api/game-snapshots?range=${encodeURIComponent(range)}&limit=${limit}`,
         {},
-        5000
+        15000
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.json();
@@ -48,7 +48,7 @@ export function createBackendClient(baseUrl) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ espUrl, source: "browser", data }),
         },
-        4000
+        20000
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.json();
@@ -57,7 +57,7 @@ export function createBackendClient(baseUrl) {
       const res = await fetchWithTimeout(
         `${base}/api/game-snapshots`,
         { method: "DELETE" },
-        5000
+        15000
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.json();

@@ -252,7 +252,7 @@ app.delete("/api/game-snapshots", async (_req, res) => {
   }
 });
 
-// Optional server-side 30m ESP32 poller (runs if ESP32_URL is configured in .env)
+// Optional server-side 15m ESP32 poller (runs if ESP32_URL is configured in .env)
 async function pollEspAndSave() {
   if (!ESP32_URL || mongoose.connection.readyState !== 1) return;
   const controller = new AbortController();
@@ -287,8 +287,8 @@ connectMongo().then(() => {
   httpServer.listen(PORT, () => {
     console.log(`[API] Backend listening on http://localhost:${PORT} (WebSocket at /ws)`);
     if (ESP32_URL) {
-      console.log(`[POLL] Auto-polling ${ESP32_URL}/game/status every 30m`);
-      setInterval(pollEspAndSave, 30 * 60 * 1000);
+      console.log(`[POLL] Auto-polling ${ESP32_URL}/game/status every 15m`);
+      setInterval(pollEspAndSave, 15 * 60 * 1000);
     }
   });
 });
