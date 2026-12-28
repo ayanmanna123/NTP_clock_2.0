@@ -272,7 +272,7 @@ export function createEspClient(baseUrl) {
       return getJson(`/game/config?${params.toString()}`);
     },
 
-    saveDisplay: (settings) => {
+    saveDisplay: async (settings) => {
       const params = new URLSearchParams({ save_display: "1", json: "1" });
       if (settings.displayPower) params.set("power", "on");
       if (settings.show12h) params.set("12h", "on");
@@ -281,27 +281,30 @@ export function createEspClient(baseUrl) {
       if (settings.showWeather) params.set("weather", "on");
       if (settings.showHoliday) params.set("holiday", "on");
       if (settings.showBuckets) params.set("buckets", "on");
-      return sendAction(`/update?${params.toString()}`, true);
+      return getJson(`/update?${params.toString()}`, 4500);
     },
 
-    saveAdvanced: (settings) => {
+    saveAdvanced: async (settings) => {
       const params = new URLSearchParams({ save_advanced: "1", json: "1" });
       if (settings.showCustomText) params.set("show_custom", "on");
-      params.set("custom_text", settings.customText || "");
+      params.set("custom_text", (settings.customText || "").slice(0, 60));
       if (settings.autoBrightness) params.set("auto_bright", "on");
-      params.set("brightness", String(settings.manualBrightness));
+      params.set("brightness", String(Math.max(0, Math.min(15, Number(settings.manualBrightness) || 0))));
       if (settings.enableDeepSleep) params.set("deep_sleep", "on");
-      params.set("ds_start", String(settings.deepSleepStart));
-      params.set("ds_end", String(settings.deepSleepEnd));
-      return sendAction(`/update?${params.toString()}`, true);
+      params.set("ds_start", String(Math.max(0, Math.min(23, Number(settings.deepSleepStart) || 0))));
+      params.set("ds_end", String(Math.max(0, Math.min(23, Number(settings.deepSleepEnd) || 0))));
+      return getJson(`/update?${params.toString()}`, 4500);
     },
 
-    sleep: (paramsObj) => {
+    sleep: async (paramsObj) => {
+      if (!base) throw new Error("No ESP32 IP configured");
       const params = new URLSearchParams();
       if (paramsObj.untilMorning) params.set("until_morning", "1");
       else if (paramsObj.hours) params.set("hours", String(paramsObj.hours));
       else if (paramsObj.minutes) params.set("minutes", String(paramsObj.minutes));
-      return sendAction(`/sleep?${params.toString()}`, true);
+      const res = await fetchWithTimeout(`${base}/sleep?${params.toString()}`, {}, 4500);
+      if (!res.ok) throw new Error(`ESP32 responded ${res.status} for /sleep`);
+      return res.text();
     },
   };
 }

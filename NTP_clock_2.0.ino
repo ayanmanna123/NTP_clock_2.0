@@ -296,6 +296,7 @@ void handleUpdate() {
     showCustomText = server.hasArg("show_custom");
     if (server.hasArg("custom_text")) {
       customText = server.arg("custom_text");
+      if (customText.length() > 60) customText = customText.substring(0, 60);
     }
     autoBrightness = server.hasArg("auto_bright");
     if (server.hasArg("brightness")) {
@@ -314,10 +315,26 @@ void handleUpdate() {
       if (deepSleepEnd < 0) deepSleepEnd = 0;
       if (deepSleepEnd > 23) deepSleepEnd = 23;
     }
+
+    // Persist ALL advanced settings to EEPROM so they survive reboots
+    EEPROM.put(ADDR_SHOW_CUSTOM, showCustomText);
+    writeEEPROMString(ADDR_CUSTOM_TEXT, customText, 60);
+    EEPROM.put(ADDR_AUTO_BRIGHT, autoBrightness);
+    EEPROM.put(ADDR_MANUAL_BRIGHT, manualBrightness);
+    EEPROM.put(ADDR_DEEP_SLEEP_EN, enableDeepSleep);
     EEPROM.put(ADDR_DEEP_SLEEP_ST, deepSleepStart);
     EEPROM.put(ADDR_DEEP_SLEEP_END, deepSleepEnd);
     EEPROM.commit();
+
+    // Force immediate hardware intensity refresh
+    lastDisplayIntensity = -1;
     updateBrightness();
+
+    // If user just enabled custom text with text, scroll it right away in clock mode
+    if (showCustomText && customText.length() > 0 && !gameModeEnabled && !showStopwatch && displayPower && !displayNightOff) {
+      updCnt = 10;
+    }
+
     checkNightDeepSleep();
   }
 
@@ -375,6 +392,8 @@ void handleStopwatch() {
       }
     }
   }
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Cache-Control", "no-store");
   server.send(200, "text/plain", "OK");
 }
 
@@ -411,6 +430,8 @@ void handleManualSleep() {
   if (sleepSec < 10) sleepSec = 10;
 
   String msg = "ESP32 entering Deep Sleep for " + String(sleepSec) + "s (~" + String(sleepSec / 60) + " mins). Wakeup timer set.";
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Cache-Control", "no-store");
   server.send(200, "text/plain", msg);
   delay(500);
   enterDeepSleep(sleepSec);
@@ -2027,10 +2048,11 @@ bool updateTemperature(float newTemp) {
 }
 
 void updateBrightness() {
-  if (!timeSynced && localEpoc == 0)
-    return; // Wait until time is synced
+  bool hasClockTime = (timeSynced || localEpoc != 0);
+  if (autoBrightness && !hasClockTime)
+    return; // Wait until time is synced only when Auto brightness schedule is ON
 
-  int hour24 = getHour24();
+  int hour24 = hasClockTime ? getHour24() : 12;
 
   static bool lastPowerState = true; // true = ON, false = OFF
   static unsigned long lastRegRefreshMs = 0;

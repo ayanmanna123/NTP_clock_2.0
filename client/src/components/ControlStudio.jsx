@@ -257,6 +257,11 @@ export function ControlStudio({
                   placeholder="Type text for MAX7219..."
                   className="font-mono text-xs uppercase"
                 />
+                {settings.showCustomText && gameStatus?.enabled && (
+                  <p className="text-[11px] font-semibold text-[#B0262A]">
+                    Note: Custom text scrolls in Clock mode — turn off Game Mode to see it.
+                  </p>
+                )}
               </div>
 
               {/* Brightness */}
@@ -274,23 +279,30 @@ export function ControlStudio({
                   />
                 </div>
                 <Separator />
-                <div className="flex items-center justify-between text-xs font-semibold">
-                  <span>Manual Intensity</span>
-                  <span className="font-mono font-bold text-[#111111]">
-                    {settings.manualBrightness} / 15
-                  </span>
+                <div className={settings.autoBrightness ? "opacity-50" : ""}>
+                  <div className="mb-1.5 flex items-center justify-between text-xs font-semibold">
+                    <span>Manual Intensity</span>
+                    <span className="font-mono font-bold text-[#111111]">
+                      {settings.manualBrightness} / 15
+                    </span>
+                  </div>
+                  <Slider
+                    min={0}
+                    max={15}
+                    step={1}
+                    disabled={settings.autoBrightness}
+                    value={[settings.manualBrightness]}
+                    onValueChange={(val) => {
+                      const v = Array.isArray(val) ? val[0] : val
+                      onSettingsChange({ ...settings, manualBrightness: v })
+                    }}
+                  />
+                  {settings.autoBrightness && (
+                    <p className="mt-1 text-[10px] text-[#5C5C56]">
+                      Turn off Auto Night Brightness to adjust manually.
+                    </p>
+                  )}
                 </div>
-                <Slider
-                  min={0}
-                  max={15}
-                  step={1}
-                  disabled={settings.autoBrightness}
-                  value={[settings.manualBrightness]}
-                  onValueChange={(val) => {
-                    const v = Array.isArray(val) ? val[0] : val
-                    onSettingsChange({ ...settings, manualBrightness: v })
-                  }}
-                />
               </div>
 
               {/* Deep sleep schedule */}
@@ -349,7 +361,12 @@ export function ControlStudio({
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => onSleep({ hours: 1 })}
+                    disabled={!isConnected}
+                    onClick={() => {
+                      if (window.confirm("Put ESP32 into hardware Deep Sleep for 1 hour? Wi-Fi turns off until wake.")) {
+                        onSleep({ hours: 1 })
+                      }
+                    }}
                     className="h-8 flex-1 rounded-xl border-black/15 text-[11px] font-bold"
                   >
                     Sleep 1h
@@ -357,7 +374,12 @@ export function ControlStudio({
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => onSleep({ untilMorning: true })}
+                    disabled={!isConnected}
+                    onClick={() => {
+                      if (window.confirm(`Put ESP32 into hardware Deep Sleep until ${settings.deepSleepEnd}:00? Wi-Fi turns off until wake.`)) {
+                        onSleep({ untilMorning: true })
+                      }
+                    }}
                     className="h-8 flex-1 rounded-xl border-black/15 text-[11px] font-bold"
                   >
                     Sleep Until {settings.deepSleepEnd}:00
@@ -366,6 +388,7 @@ export function ControlStudio({
               </div>
 
               <Button
+                disabled={!isConnected}
                 onClick={onSaveAdvanced}
                 className="h-10 w-full rounded-xl bg-[#C4F041] border border-black/15 text-xs font-bold text-[#111111] hover:bg-[#B4E22E]"
               >

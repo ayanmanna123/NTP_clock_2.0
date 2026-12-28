@@ -468,17 +468,20 @@ export default function App() {
     }
   }, [applyRemoteSettings])
 
-  // Control actions (real ESP32 fetch only)
+  // Control actions (real ESP32 fetch only — parses real JSON response)
   const handleSaveDisplay = async () => {
     if (!isConnected) {
       setConnectOpen(true)
       return
     }
     try {
-      await client.saveDisplay(settings)
+      const updated = await client.saveDisplay(settings)
+      applyRemoteSettings(updated)
       flashToast("Saved display settings to ESP32 EEPROM!")
-    } catch {
-      flashToast("Failed to send /update to ESP32 — check Wi-Fi link.")
+    } catch (err) {
+      flashToast(
+        `Failed to save display settings (${err?.message || "check ESP32 firmware & Wi-Fi"}).`
+      )
     }
   }
 
@@ -488,10 +491,13 @@ export default function App() {
       return
     }
     try {
-      await client.saveAdvanced(settings)
-      flashToast("Applied custom text, brightness & deep sleep config!")
-    } catch {
-      flashToast("Failed to save advanced settings to ESP32.")
+      const updated = await client.saveAdvanced(settings)
+      applyRemoteSettings(updated)
+      flashToast("Saved custom text, brightness & deep sleep to ESP32 EEPROM!")
+    } catch (err) {
+      flashToast(
+        `Failed to save advanced settings (${err?.message || "flash updated NTP_clock_2.0.ino"}).`
+      )
     }
   }
 
@@ -501,10 +507,10 @@ export default function App() {
       return
     }
     try {
-      await client.sleep(params)
-      flashToast("Deep sleep command sent to ESP32.")
-    } catch {
-      flashToast("Could not trigger /sleep on ESP32.")
+      const msg = await client.sleep(params)
+      flashToast(msg || "Deep sleep command sent to ESP32.")
+    } catch (err) {
+      flashToast(`Could not trigger /sleep (${err?.message || "check Wi-Fi & firmware"}).`)
     }
   }
 
