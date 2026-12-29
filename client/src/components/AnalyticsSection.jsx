@@ -365,8 +365,9 @@ export function AnalyticsSection({
                 <TrendingUp className="size-4" /> Auto-Log Every 15 Minutes
               </CardTitle>
               <CardDescription>
-                Posts the complete <code className="font-mono">/game/status</code> payload to{" "}
-                <code className="font-mono">POST /api/game-snapshots</code> in MongoDB.
+                Appends only the 23 dynamic chart metrics via{" "}
+                <code className="font-mono">PUT /api/game-snapshots</code> into one daily IST
+                document in MongoDB (created automatically on first update each day).
               </CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -376,7 +377,7 @@ export function AnalyticsSection({
               </div>
               {autoLogDb && isConnected && hasGameData && dbOnline && (
                 <Badge variant="lime" className="font-mono text-[10px] px-3 py-1">
-                  Next POST in {String(Math.floor(secondsToNextSave / 60)).padStart(2, "0")}:
+                  Next PUT in {String(Math.floor(secondsToNextSave / 60)).padStart(2, "0")}:
                   {String(secondsToNextSave % 60).padStart(2, "0")}
                 </Badge>
               )}

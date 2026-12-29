@@ -22,6 +22,25 @@ export function saveBackendUrl(url) {
   }
 }
 
+const DYNAMIC_SNAPSHOT_FIELDS = [
+  "best", "level", "totalRun", "score",
+  "winRate", "wr1B", "wr2B", "wr3B",
+  "fitness", "avgR", "lastEpR",
+  "knowledge", "coverage", "uniformity",
+  "speed", "trayGear", "maxSpeed", "best3Spd",
+  "eps", "metaEps", "spdEps", "nnLoss",
+  "ep",
+];
+
+function pickDynamicSnapshot(data) {
+  const out = {};
+  for (const key of DYNAMIC_SNAPSHOT_FIELDS) {
+    const val = Number(data?.[key]);
+    if (Number.isFinite(val)) out[key] = val;
+  }
+  return out;
+}
+
 export function createBackendClient(baseUrl) {
   const base = normalizeBaseUrl(baseUrl) || "https://ntp-clock-2-0.onrender.com";
   return {
@@ -40,13 +59,13 @@ export function createBackendClient(baseUrl) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.json();
     },
-    postSnapshot: async (data, espUrl) => {
+    putSnapshot: async (data, espUrl) => {
       const res = await fetchWithTimeout(
         `${base}/api/game-snapshots`,
         {
-          method: "POST",
+          method: "PUT",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ espUrl, source: "browser", data }),
+          body: JSON.stringify({ espUrl, source: "browser", data: pickDynamicSnapshot(data) }),
         },
         20000
       );

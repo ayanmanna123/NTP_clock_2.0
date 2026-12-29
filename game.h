@@ -2995,6 +2995,43 @@ public:
     return json;
   }
 
+  // Compact payload containing ONLY the dynamic metrics plotted on the timeline charts (~350 B vs ~2 KB)
+  String getDynamicSnapshotJson() const {
+    int winPct = (rlAgent.episodes > 0) ? ((rlAgent.wins * 100) / rlAgent.episodes) : 0;
+    int wr1B = (ballEp[0] > 0) ? (int)((ballWins[0] * 100ULL) / ballEp[0]) : 0;
+    int wr2B = (ballEp[1] > 0) ? (int)((ballWins[1] * 100ULL) / ballEp[1]) : 0;
+    int wr3B = (ballEp[2] > 0) ? (int)((ballWins[2] * 100ULL) / ballEp[2]) : 0;
+
+    String json;
+    json.reserve(420);
+    json += "{";
+    json += "\"best\":" + String(highScore) + ",";
+    json += "\"level\":" + String(level) + ",";
+    json += "\"totalRun\":" + String(scoreTracker.getRunCatches()) + ",";
+    json += "\"score\":" + String(score) + ",";
+    json += "\"winRate\":" + String(winPct) + ",";
+    json += "\"wr1B\":" + String(wr1B) + ",";
+    json += "\"wr2B\":" + String(wr2B) + ",";
+    json += "\"wr3B\":" + String(wr3B) + ",";
+    json += "\"fitness\":" + String(currentFitness, 1) + ",";
+    json += "\"avgR\":" + String(rlAgent.avgReward, 1) + ",";
+    json += "\"lastEpR\":" + String(rlAgent.lastEpReward, 1) + ",";
+    json += "\"knowledge\":" + String(rlAgent.getKnowledgePercent()) + ",";
+    json += "\"coverage\":" + String(rlAgent.getCoveragePercent()) + ",";
+    json += "\"uniformity\":" + String(rlAgent.getUniformityPercent()) + ",";
+    json += "\"speed\":" + String(levelSpeed, 2) + ",";
+    json += "\"trayGear\":" + String(currentTrayGear, 2) + ",";
+    json += "\"maxSpeed\":" + String(maxAchievedSpeed, 2) + ",";
+    json += "\"best3Spd\":" + String(best3BallSpeed, 2) + ",";
+    json += "\"eps\":" + String(rlAgent.epsilon, 3) + ",";
+    json += "\"metaEps\":" + String(metaAgent.epsilon, 3) + ",";
+    json += "\"spdEps\":" + String(speedAgent.epsilon, 3) + ",";
+    json += "\"nnLoss\":" + String(rlAgent.avgLoss, 3) + ",";
+    json += "\"ep\":" + String(rlAgent.episodes);
+    json += "}";
+    return json;
+  }
+
 private:
   GameState  state = CLOCK_MODE;
   GameAIMode aiMode = AI_RL;

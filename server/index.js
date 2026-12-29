@@ -4,7 +4,7 @@ import express from "express";
 import cors from "cors";
 import mongoose from "mongoose";
 import { WebSocketServer } from "ws";
-import { GameSnapshot } from "./models/GameSnapshot.js";
+import { DYNAMIC_SNAPSHOT_FIELDS, GameSnapshot } from "./models/GameSnapshot.js";
 
 const app = express();
 const httpServer = http.createServer(app);
@@ -72,7 +72,7 @@ app.use(
       if (allowedOrigins.has(clean)) return callback(null, true);
       return callback(new Error(`CORS blocked origin: ${origin}`));
     },
-    methods: ["GET", "POST", "DELETE", "OPTIONS"],
+    methods: ["GET", "PUT", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type"],
   })
 );
@@ -103,6 +103,69 @@ function isPlaceholderUri(uri) {
   return !uri || uri.includes("<username>") || uri.includes("<password>") || uri.includes("<cluster>");
 }
 
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+
+function getIstDateKey(dateObj = new Date()) {
+  return new Date(dateObj.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+function pickDynamicFields(raw) {
+  const clean = {};
+  for (const key of DYNAMIC_SNAPSHOT_FIELDS) {
+    const val = Number(raw?.[key]);
+    if (Number.isFinite(val)) {
+      clean[key] = val;
+    }
+  }
+  return clean;
+}
+
+async function countTotalEntries() {
+  const res = await GameSnapshot.aggregate([
+    { $project: { count: { $size: { $ifNull: ["$entries", []] } } } },
+    { $group: { _id: null, total: { $sum: "$count" } } },
+  ]);
+  return res[0]?.total || 0;
+}
+
+async function appendDailySnapshot({ payload, source, espUrl }) {
+  const now = new Date();
+  const dateKey = getIstDateKey(now);
+  const entry = {
+    _id: new mongoose.Types.ObjectId(),
+    recordedAt: now,
+    source,
+    ...pickDynamicFields(payload),
+  };
+
+  const setFields = { updatedAt: now };
+  if (espUrl) setFields.espUrl = espUrl;
+
+  const doc = await GameSnapshot.findOneAndUpdate(
+    { date: dateKey },
+    {
+      $setOnInsert: { date: dateKey },
+      $set: setFields,
+      $push: { entries: entry },
+    },
+    { upsert: true, new: true }
+  ).lean();
+
+  const createdNewDay = (doc?.entries?.length || 0) === 1;
+  const totalSnapshots = await countTotalEntries().catch(() => null);
+  lastSavedAt = now;
+
+  broadcastWs({
+    type: "snapshot:created",
+    date: dateKey,
+    snapshot: { ...entry, date: dateKey, espUrl: doc?.espUrl || espUrl || "" },
+    totalSnapshots,
+    lastSavedAt: now,
+  });
+
+  return { doc, entry, dateKey, createdNewDay, totalSnapshots };
+}
+
 async function connectMongo() {
   if (isPlaceholderUri(MONGODB_URI)) {
     mongoError = "MONGODB_URI is not configured yet. Edit server/.env with your real MongoDB URI.";
@@ -113,8 +176,19 @@ async function connectMongo() {
     await mongoose.connect(MONGODB_URI);
     mongoError = "";
     console.log("[DB] Connected to MongoDB successfully.");
-    const latest = await GameSnapshot.findOne({}, { recordedAt: 1 }).sort({ recordedAt: -1 }).lean();
-    if (latest?.recordedAt) lastSavedAt = latest.recordedAt;
+
+    // Remove any legacy single-snapshot documents that predate the daily bucket schema
+    const legacy = await GameSnapshot.deleteMany({ entries: { $exists: false } });
+    if (legacy.deletedCount > 0) {
+      console.log(`[DB] Deleted ${legacy.deletedCount} legacy single-snapshot document(s).`);
+    }
+    await GameSnapshot.syncIndexes();
+
+    const latest = await GameSnapshot.findOne({}, { updatedAt: 1, entries: { $slice: -1 } })
+      .sort({ date: -1 })
+      .lean();
+    const lastEntryTime = latest?.entries?.[0]?.recordedAt || latest?.updatedAt;
+    if (lastEntryTime) lastSavedAt = lastEntryTime;
   } catch (err) {
     mongoError = err.message || "MongoDB connection failed";
     console.error("[DB] Connection error:", mongoError);
@@ -163,11 +237,16 @@ function downsample(items, maxPoints) {
 app.get("/api/health", async (_req, res) => {
   const mongoConnected = mongoose.connection.readyState === 1;
   let totalSnapshots = 0;
+  let totalDays = 0;
   if (mongoConnected) {
     try {
-      totalSnapshots = await GameSnapshot.countDocuments();
+      [totalSnapshots, totalDays] = await Promise.all([
+        countTotalEntries(),
+        GameSnapshot.countDocuments(),
+      ]);
     } catch {
       totalSnapshots = 0;
+      totalDays = 0;
     }
   }
   res.json({
@@ -176,13 +255,16 @@ app.get("/api/health", async (_req, res) => {
     mongoConfigured: !isPlaceholderUri(MONGODB_URI),
     mongoError,
     totalSnapshots,
+    totalDays,
     lastSavedAt,
     esp32AutoPoll: Boolean(ESP32_URL),
+    storageMode: "daily-bucket-put",
+    timezone: "IST (UTC+5:30)",
   });
 });
 
-// Store one full game snapshot (called every 30s from React or server poller)
-app.post("/api/game-snapshots", async (req, res) => {
+// Append one compact dynamic snapshot into today's IST daily document (upsert creates the day doc if missing)
+app.put("/api/game-snapshots", async (req, res) => {
   if (!requireDb(res)) return;
   try {
     const payload = req.body?.data && typeof req.body.data === "object" ? req.body.data : req.body;
@@ -191,45 +273,58 @@ app.post("/api/game-snapshots", async (req, res) => {
     }
     const allowedSources = ["browser", "server", "esp32"];
     const source = allowedSources.includes(req.body?.source) ? req.body.source : "browser";
-    const doc = await GameSnapshot.create({
-      ...payload,
-      espUrl: req.body?.espUrl || payload.espUrl || "",
+    const espUrl = req.body?.espUrl || payload.espUrl || "";
+
+    const { doc, entry, dateKey, createdNewDay } = await appendDailySnapshot({
+      payload,
       source,
-      recordedAt: new Date(),
+      espUrl,
     });
-    lastSavedAt = doc.recordedAt;
-    const totalSnapshots = await GameSnapshot.countDocuments().catch(() => null);
+
     console.log(
-      `[SNAPSHOT] source=${source} | lvl=${payload.level ?? "?"} | ep=${payload.ep ?? "?"} | score=${payload.score ?? "?"} | best=${payload.best ?? "?"} | id=${doc._id}`
+      `[SNAPSHOT] ${createdNewDay ? "CREATED" : "UPDATED"} day=${dateKey} | entries=${doc.entries.length} | source=${source} | lvl=${entry.level ?? "?"} | ep=${entry.ep ?? "?"} | score=${entry.score ?? "?"} | best=${entry.best ?? "?"}`
     );
-    broadcastWs({
-      type: "snapshot:created",
-      snapshot: doc.toObject(),
-      totalSnapshots,
-      lastSavedAt: doc.recordedAt,
+
+    res.status(createdNewDay ? 201 : 200).json({
+      ok: true,
+      date: dateKey,
+      created: createdNewDay,
+      dayEntries: doc.entries.length,
+      id: entry._id,
+      recordedAt: entry.recordedAt,
     });
-    res.status(201).json({ ok: true, id: doc._id, recordedAt: doc.recordedAt });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message || "Failed to save snapshot" });
   }
 });
 
-// Query chronological timeline snapshots for website graphs
+// Query chronological timeline entries flattened from daily IST documents
 app.get("/api/game-snapshots", async (req, res) => {
   if (!requireDb(res)) return;
   try {
     const range = String(req.query.range || "24h");
     const limit = Math.min(1000, Math.max(20, Number(req.query.limit) || 400));
     const cutoff = getRangeCutoff(range);
-    const query = cutoff ? { recordedAt: { $gte: cutoff } } : {};
+    const query = cutoff ? { date: { $gte: getIstDateKey(cutoff) } } : {};
 
-    const docs = await GameSnapshot.find(query).sort({ recordedAt: 1 }).lean();
-    const totalInRange = docs.length;
-    const snapshots = downsample(docs, limit);
+    const dailyDocs = await GameSnapshot.find(query).sort({ date: 1 }).lean();
+    const flat = [];
+    for (const day of dailyDocs) {
+      for (const e of day.entries || []) {
+        const ts = e.recordedAt ? new Date(e.recordedAt) : null;
+        if (cutoff && ts && ts < cutoff) continue;
+        flat.push({ ...e, date: day.date, espUrl: day.espUrl || "" });
+      }
+    }
+    flat.sort((a, b) => new Date(a.recordedAt) - new Date(b.recordedAt));
+
+    const totalInRange = flat.length;
+    const snapshots = downsample(flat, limit);
 
     res.json({
       ok: true,
       range,
+      totalDays: dailyDocs.length,
       totalInRange,
       returned: snapshots.length,
       snapshots,
@@ -261,21 +356,14 @@ async function pollEspAndSave() {
     const resp = await fetch(`${ESP32_URL}/game/status`, { signal: controller.signal });
     if (!resp.ok) return;
     const data = await resp.json();
-    const doc = await GameSnapshot.create({
-      ...data,
-      espUrl: ESP32_URL,
+    const { entry, dateKey, createdNewDay } = await appendDailySnapshot({
+      payload: data,
       source: "server",
-      recordedAt: new Date(),
+      espUrl: ESP32_URL,
     });
-    lastSavedAt = doc.recordedAt;
-    const totalSnapshots = await GameSnapshot.countDocuments().catch(() => null);
-    broadcastWs({
-      type: "snapshot:created",
-      snapshot: doc.toObject(),
-      totalSnapshots,
-      lastSavedAt: doc.recordedAt,
-    });
-    console.log(`[POLL] Saved snapshot (lvl=${data.level}, ep=${data.ep}, best=${data.best})`);
+    console.log(
+      `[POLL] ${createdNewDay ? "CREATED" : "UPDATED"} day=${dateKey} (lvl=${entry.level}, ep=${entry.ep}, best=${entry.best})`
+    );
   } catch (err) {
     console.warn(`[POLL] Could not reach ESP32 (${ESP32_URL}): ${err.message}`);
   } finally {

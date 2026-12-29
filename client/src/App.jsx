@@ -240,7 +240,7 @@ export default function App() {
       if (!latest) return
       setSavingSnapshot(true)
       try {
-        await backendClient.postSnapshot(latest, espUrl)
+        await backendClient.putSnapshot(latest, espUrl)
         nextAutoSaveAtRef.current = Date.now() + 900 * 1000
         setSecondsToNextSave(900)
         await refreshAnalytics()

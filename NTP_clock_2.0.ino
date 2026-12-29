@@ -1156,12 +1156,12 @@ void maybePostGameSnapshot() {
     telemetryWaitMs = (telemetryFailCount <= TELEMETRY_MAX_FAST_RETRIES)
                         ? TELEMETRY_RETRY_MS
                         : TELEMETRY_SLOW_RETRY_MS;
-    Serial.printf("[TELEM] Skipped HTTPS POST: %s; retrying in %lus\n",
+    Serial.printf("[TELEM] Skipped HTTPS PUT: %s; retrying in %lus\n",
                   lastTelemetryStatus.c_str(), telemetryWaitMs / 1000UL);
     return;
   }
 
-  String gameJson = ballGame.getStatusJson(showBuckets);
+  String gameJson = ballGame.getDynamicSnapshotJson();
   String body;
   body.reserve(gameJson.length() + 96);
   body += "{\"source\":\"esp32\",\"espUrl\":\"http://";
@@ -1196,7 +1196,7 @@ void maybePostGameSnapshot() {
     if (began) {
       http.addHeader("Content-Type", "application/json");
       http.addHeader("Connection", "close");
-      httpCode = http.POST(body);
+      httpCode = http.PUT(body);
       http.end();
     }
     secureClient.stop();
@@ -1206,7 +1206,7 @@ void maybePostGameSnapshot() {
     if (began) {
       http.addHeader("Content-Type", "application/json");
       http.addHeader("Connection", "close");
-      httpCode = http.POST(body);
+      httpCode = http.PUT(body);
       http.end();
     }
     plainClient.stop();
@@ -1221,7 +1221,7 @@ void maybePostGameSnapshot() {
     lastTelemetryOkMs = lastTelemetryAttemptMs;
     telemetryWaitMs = TELEMETRY_INTERVAL_MS; // Full 15m wait ONLY after HTTP 2xx success
     lastTelemetryStatus = "ok";
-    Serial.printf("[TELEM] POST OK -> HTTP %d (%u B), next in %lum\n",
+    Serial.printf("[TELEM] PUT OK -> HTTP %d (%u B), next in %lum\n",
                   httpCode, (unsigned)body.length(), TELEMETRY_INTERVAL_MS / 60000UL);
   } else {
     telemetryFailCount++;
@@ -1230,7 +1230,7 @@ void maybePostGameSnapshot() {
                         : TELEMETRY_SLOW_RETRY_MS;
     String errDetail = began ? http.errorToString(httpCode) : String("begin_failed");
     lastTelemetryStatus = errDetail;
-    Serial.printf("[TELEM] POST FAILED -> HTTP %d (%s, fail #%u, heap=%u/%u B), retrying in %lus\n",
+    Serial.printf("[TELEM] PUT FAILED -> HTTP %d (%s, fail #%u, heap=%u/%u B), retrying in %lus\n",
                   httpCode, errDetail.c_str(), telemetryFailCount,
                   ESP.getFreeHeap(), ESP.getMaxAllocHeap(), telemetryWaitMs / 1000UL);
   }
