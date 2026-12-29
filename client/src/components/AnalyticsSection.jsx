@@ -545,13 +545,9 @@ export function AnalyticsSection({
             <Button
               variant="outline"
               disabled={!dbOnline || (backendHealth?.totalSnapshots || 0) === 0}
-              onClick={() => {
-                if (window.confirm("Delete all stored game snapshots from MongoDB?")) {
-                  onClearHistory()
-                }
-              }}
+              onClick={onClearHistory}
               className="h-9 rounded-xl border-black/15 bg-white px-3 text-xs font-bold text-[#B0262A] hover:bg-[#E5484D]/10"
-              title="Clear history"
+              title="Clear history (password required)"
             >
               <Trash2 className="size-3.5" />
             </Button>

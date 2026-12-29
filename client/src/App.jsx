@@ -13,6 +13,7 @@ import { HeroMosaic } from "@/components/HeroMosaic"
 import { ControlStudio } from "@/components/ControlStudio"
 import { AnalyticsSection } from "@/components/AnalyticsSection"
 import { ConnectDialog } from "@/components/ConnectDialog"
+import { DeleteDbDialog } from "@/components/DeleteDbDialog"
 import {
   ArchitectureSection,
   BrandMark,
@@ -40,6 +41,10 @@ export default function App() {
   const [showLoader, setShowLoader] = useState(true)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [connectOpen, setConnectOpen] = useState(false)
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
+  const [deleteReason, setDeleteReason] = useState("manual")
+  const [deletingDb, setDeletingDb] = useState(false)
+  const [deleteError, setDeleteError] = useState("")
 
   // Connection state (real-time ESP32 only — no hardcoded demo data)
   const [espUrl, setEspUrl] = useState(() => loadSavedEspUrl())
@@ -745,17 +750,10 @@ export default function App() {
       const next = await client.gameAction(payload)
       setGameStatus(next)
       if (payload.resetAi) {
-        try {
-          await backendClient.clearSnapshots()
-          setSnapshots([])
-          setTotalInRange(0)
-          nextAutoSaveAtRef.current = Date.now() + 900 * 1000
-          setSecondsToNextSave(900)
-          await refreshAnalytics()
-          flashToast("AI brain reset to Level 1 and all MongoDB history cleared!")
-        } catch {
-          flashToast("AI brain reset, but could not clear MongoDB — check backend.")
-        }
+        setDeleteReason("resetAi")
+        setDeleteError("")
+        setDeleteDialogOpen(true)
+        flashToast("AI brain reset to Level 1. Enter password to clear MongoDB history.")
       } else {
         flashToast("Synced AI Game state with ESP32!")
       }
@@ -1029,16 +1027,10 @@ export default function App() {
           }}
           onSaveNow={() => saveGameSnapshot(false)}
           onRefresh={refreshAnalytics}
-          onClearHistory={async () => {
-            try {
-              await backendClient.clearSnapshots()
-              setSnapshots([])
-              setTotalInRange(0)
-              await refreshAnalytics()
-              flashToast("Cleared stored MongoDB snapshots.")
-            } catch {
-              flashToast("Failed to clear snapshots.")
-            }
+          onClearHistory={() => {
+            setDeleteReason("manual")
+            setDeleteError("")
+            setDeleteDialogOpen(true)
           }}
           savingNow={savingSnapshot}
           loading={loadingAnalytics}
@@ -1070,6 +1062,35 @@ export default function App() {
           setEspUrl("")
           handleDisconnect()
           flashToast("Cleared saved ESP32 IP from local storage.")
+        }}
+      />
+
+      <DeleteDbDialog
+        open={deleteDialogOpen}
+        onOpenChange={(open) => {
+          setDeleteDialogOpen(open)
+          if (!open) setDeleteError("")
+        }}
+        reason={deleteReason}
+        deleting={deletingDb}
+        error={deleteError}
+        onConfirm={async (password) => {
+          setDeletingDb(true)
+          setDeleteError("")
+          try {
+            await backendClient.clearSnapshots(password)
+            setSnapshots([])
+            setTotalInRange(0)
+            nextAutoSaveAtRef.current = Date.now() + 900 * 1000
+            setSecondsToNextSave(900)
+            await refreshAnalytics()
+            setDeleteDialogOpen(false)
+            flashToast("Cleared all stored MongoDB snapshots.")
+          } catch (err) {
+            setDeleteError(err?.message || "Failed to delete MongoDB data.")
+          } finally {
+            setDeletingDb(false)
+          }
         }}
       />
     </div>

@@ -1,5 +1,6 @@
 import "dotenv/config";
 import http from "node:http";
+import crypto from "node:crypto";
 import express from "express";
 import cors from "cors";
 import mongoose from "mongoose";
@@ -12,6 +13,14 @@ const wss = new WebSocketServer({ server: httpServer, path: "/ws" });
 const PORT = Number(process.env.PORT) || 4000;
 const MONGODB_URI = (process.env.MONGODB_URI || "").trim();
 const ESP32_URL = (process.env.ESP32_URL || "").trim().replace(/\/+$/, "");
+const DELETE_PASSWORD = (process.env.DELETE_PASSWORD || "").trim();
+
+function verifyDeletePassword(input) {
+  if (!DELETE_PASSWORD || typeof input !== "string" || !input.trim()) return false;
+  const a = crypto.createHash("sha256").update(input.trim()).digest();
+  const b = crypto.createHash("sha256").update(DELETE_PASSWORD).digest();
+  return crypto.timingSafeEqual(a, b);
+}
 
 function broadcastWs(payload) {
   const msg = JSON.stringify(payload);
@@ -73,7 +82,7 @@ app.use(
       return callback(new Error(`CORS blocked origin: ${origin}`));
     },
     methods: ["GET", "PUT", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type"],
+    allowedHeaders: ["Content-Type", "x-delete-password"],
   })
 );
 app.use(express.json({ limit: "256kb" }));
@@ -507,9 +516,24 @@ app.get("/api/days/:date", async (req, res) => {
   }
 });
 
-// Clear stored history
-app.delete("/api/game-snapshots", async (_req, res) => {
+// Clear stored history (protected by DELETE_PASSWORD in server/.env)
+app.delete("/api/game-snapshots", async (req, res) => {
   if (!requireDb(res)) return;
+  if (!DELETE_PASSWORD) {
+    return res.status(503).json({
+      ok: false,
+      error: "DELETE_PASSWORD is not configured on the backend (.env).",
+    });
+  }
+  const provided =
+    typeof req.headers["x-delete-password"] === "string"
+      ? req.headers["x-delete-password"]
+      : typeof req.body?.password === "string"
+      ? req.body.password
+      : "";
+  if (!verifyDeletePassword(provided)) {
+    return res.status(403).json({ ok: false, error: "Incorrect password." });
+  }
   try {
     const result = await GameSnapshot.deleteMany({});
     lastSavedAt = null;

@@ -96,13 +96,29 @@ export function createBackendClient(baseUrl) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.json();
     },
-    clearSnapshots: async () => {
+    clearSnapshots: async (password) => {
       const res = await fetchWithTimeout(
         `${base}/api/game-snapshots`,
-        { method: "DELETE" },
+        {
+          method: "DELETE",
+          headers: {
+            "x-delete-password": String(password || ""),
+          },
+        },
         15000
       );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        let msg = `HTTP ${res.status}`;
+        try {
+          const errBody = await res.json();
+          if (errBody?.error) msg = errBody.error;
+        } catch {
+          // ignore non-JSON error body
+        }
+        const err = new Error(msg);
+        err.status = res.status;
+        throw err;
+      }
       return res.json();
     },
   };
