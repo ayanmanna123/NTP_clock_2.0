@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowRight,
-  Clock,
   Menu,
   Sparkles,
   Wifi,
@@ -644,9 +643,7 @@ export default function App() {
         >
           <div className="relative flex items-center justify-center">
             <span className="animate-orbit absolute size-24 rounded-full border-2 border-dashed border-black/20" />
-            <span className="flex size-14 items-center justify-center rounded-2xl bg-[#111111] text-[#C4F041] shadow-lg">
-              <Clock className="size-7" />
-            </span>
+            <BrandMark size="lg" />
           </div>
           <p className="mt-6 font-hand text-2xl font-bold text-[#111111]">
             syncing your desk clock...
@@ -882,6 +879,7 @@ export default function App() {
           secondsToNextSave={secondsToNextSave}
           isConnected={isConnected}
           hasGameData={Boolean(gameStatus)}
+          liveData={gameStatus}
           onSaveNow={() => saveGameSnapshot(false)}
           onRefresh={refreshAnalytics}
           onClearHistory={async () => {

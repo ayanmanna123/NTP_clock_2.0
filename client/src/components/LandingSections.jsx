@@ -26,11 +26,21 @@ import {
 import { Reveal } from "@/hooks/useScrollReveal"
 
 export function BrandMark({ size = "md" }) {
-  const s = size === "sm" ? "size-7" : "size-8"
+  const s =
+    size === "lg"
+      ? "size-14 rounded-2xl shadow-lg"
+      : size === "sm"
+      ? "size-7 rounded-xl shadow-sm"
+      : "size-8 rounded-xl shadow-sm"
+  const icon = size === "lg" ? "size-7" : size === "sm" ? "size-3.5" : "size-4"
+  const dot =
+    size === "lg"
+      ? "-right-1.5 -top-1.5 size-4 border-[3px]"
+      : "-right-1 -top-1 size-2.5 border-2"
   return (
-    <span className={`relative inline-flex ${s} items-center justify-center rounded-xl bg-[#111111] text-[#C4F041] shadow-sm`}>
-      <Clock className={size === "sm" ? "size-3.5" : "size-4"} strokeWidth={2.5} />
-      <span className="absolute -right-1 -top-1 size-2.5 rounded-full border-2 border-[#F5F5F0] bg-[#C4F041]" />
+    <span className={`relative inline-flex ${s} items-center justify-center bg-[#111111] text-[#C4F041]`}>
+      <Clock className={icon} strokeWidth={2.5} />
+      <span className={`absolute ${dot} rounded-full border-[#F5F5F0] bg-[#C4F041]`} />
     </span>
   )
 }

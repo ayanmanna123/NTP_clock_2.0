@@ -29,7 +29,7 @@ function fmtVal(v, digits = 1) {
   return n.toFixed(digits)
 }
 
-function TimelineChart({ title, subtitle, accentBg = "bg-[#C4F041]", accentText = "text-[#111111]", data, series, range }) {
+function TimelineChart({ title, subtitle, accentBg = "bg-[#C4F041]", accentText = "text-[#111111]", data, liveData, series, range }) {
   const [hoverIdx, setHoverIdx] = useState(null)
 
   const chartW = 620
@@ -97,6 +97,8 @@ function TimelineChart({ title, subtitle, accentBg = "bg-[#C4F041]", accentText 
 
   const showDate = range === "7d" || range === "all"
   const activePoint = hoverIdx !== null && data[hoverIdx] ? data[hoverIdx] : null
+  const latestSnapshot = data && data.length > 0 ? data[data.length - 1] : null
+  const badgeSource = activePoint || liveData || latestSnapshot
 
   return (
     <Card className="overflow-hidden bg-white">
@@ -109,10 +111,24 @@ function TimelineChart({ title, subtitle, accentBg = "bg-[#C4F041]", accentText 
           {series.map((s) => (
             <span
               key={s.key}
-              className="inline-flex items-center gap-1 rounded-full border border-black/15 bg-white/85 px-2 py-0.5 font-mono text-[10px] font-bold text-[#111111]"
+              className={`inline-flex items-center gap-1 rounded-full border border-black/15 px-2 py-0.5 font-mono text-[10px] font-bold text-[#111111] tabular-nums ${
+                activePoint ? "bg-white ring-1 ring-black/25" : "bg-white/85"
+              }`}
+              title={
+                activePoint
+                  ? `Hovered point (${fmtTime(activePoint.recordedAt, true)})`
+                  : liveData
+                  ? "Live ESP32 value"
+                  : latestSnapshot
+                  ? `Latest saved snapshot (${fmtTime(latestSnapshot.recordedAt, true)})`
+                  : "No data yet"
+              }
             >
-              <span className="size-2 rounded-full" style={{ backgroundColor: s.color }} />
-              {s.label}
+              <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: s.color }} />
+              <span className="text-[#5C5C56]">{s.label}:</span>
+              <span className="text-[#111111]">
+                {badgeSource ? fmtVal(badgeSource[s.key], s.digits ?? 2) : "--"}
+              </span>
             </span>
           ))}
         </div>
@@ -305,6 +321,7 @@ export function AnalyticsSection({
   secondsToNextSave,
   isConnected,
   hasGameData,
+  liveData,
   onSaveNow,
   onRefresh,
   onClearHistory,
@@ -488,6 +505,7 @@ export function AnalyticsSection({
           subtitle="Progression across game runs"
           accentBg="bg-[#C4F041]"
           data={snapshots}
+          liveData={liveData}
           range={range}
           series={[
             { key: "best", label: "Best", color: "#111111", digits: 0 },
@@ -503,6 +521,7 @@ export function AnalyticsSection({
           accentBg="bg-[#4F8CFF]"
           accentText="text-white"
           data={snapshots}
+          liveData={liveData}
           range={range}
           series={[
             { key: "winRate", label: "Overall %", color: "#111111", digits: 0 },
@@ -517,6 +536,7 @@ export function AnalyticsSection({
           subtitle="Average reward, last episode & meta fitness"
           accentBg="bg-[#9DB89A]"
           data={snapshots}
+          liveData={liveData}
           range={range}
           series={[
             { key: "fitness", label: "Fitness", color: "#D97706", digits: 1 },
@@ -530,6 +550,7 @@ export function AnalyticsSection({
           subtitle="Maturity %, replay coverage %, TD loss & epsilon"
           accentBg="bg-[#FFF1A8]"
           data={snapshots}
+          liveData={liveData}
           range={range}
           series={[
             { key: "knowledge", label: "Maturity %", color: "#111111", digits: 0 },
@@ -543,6 +564,7 @@ export function AnalyticsSection({
           subtitle="Game speed, tray gear, max speed & best 3-ball"
           accentBg="bg-[#FF7A2F]"
           data={snapshots}
+          liveData={liveData}
           range={range}
           series={[
             { key: "speed", label: "Speed ×", color: "#111111", digits: 2 },
@@ -557,6 +579,7 @@ export function AnalyticsSection({
           subtitle="Exploration across all 3 agents + neural net loss"
           accentBg="bg-[#EFEFEA]"
           data={snapshots}
+          liveData={liveData}
           range={range}
           series={[
             { key: "eps", label: "A1 ε", color: "#4F8CFF", digits: 3 },
