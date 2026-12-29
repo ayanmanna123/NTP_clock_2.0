@@ -72,6 +72,16 @@ export function createBackendClient(baseUrl) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.json();
     },
+    getLogs: async () => {
+      const res = await fetchWithTimeout(`${base}/api/logs`, {}, 10000);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    },
+    clearLogs: async () => {
+      const res = await fetchWithTimeout(`${base}/api/logs`, { method: "DELETE" }, 10000);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    },
     clearSnapshots: async () => {
       const res = await fetchWithTimeout(
         `${base}/api/game-snapshots`,
@@ -182,6 +192,36 @@ export function clearSavedEspUrl() {
   }
 }
 
+const apiLogListeners = new Set();
+const recentClientLogs = [];
+let nextClientLogId = 1;
+
+function formatIstMs(dateObj = new Date()) {
+  const ist = new Date(dateObj.getTime() + 5.5 * 60 * 60 * 1000);
+  return `${ist.toISOString().slice(11, 23)} IST`;
+}
+
+function emitApiLog(entry) {
+  recentClientLogs.push(entry);
+  if (recentClientLogs.length > 200) recentClientLogs.shift();
+  for (const fn of apiLogListeners) {
+    try {
+      fn(entry);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export function subscribeApiLogs(listener) {
+  apiLogListeners.add(listener);
+  return () => apiLogListeners.delete(listener);
+}
+
+export function clearClientApiLogs() {
+  recentClientLogs.length = 0;
+}
+
 async function fetchWithTimeout(url, options = {}, timeoutMs = 2800) {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), timeoutMs);
@@ -193,12 +233,61 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 2800) {
   }
 }
 
+async function loggedEspFetch(base, path, options = {}, timeoutMs = 2800) {
+  const method = (options.method || "GET").toUpperCase();
+  const startedAt = new Date();
+  const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const fullUrl = `${base}${path}`;
+
+  try {
+    const res = await fetchWithTimeout(fullUrl, options, timeoutMs);
+    const durationMs = Math.max(
+      0,
+      Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0)
+    );
+    const opaque = res.type === "opaque";
+    emitApiLog({
+      id: `esp-${startedAt.getTime()}-${nextClientLogId++}`,
+      ts: startedAt.toISOString(),
+      tsIST: formatIstMs(startedAt),
+      channel: "ESP32",
+      caller: "browser->esp32",
+      method,
+      path,
+      status: opaque ? "OPAQUE" : res.status,
+      durationMs,
+      ok: opaque || res.ok,
+      bytes: Number(res.headers?.get?.("content-length")) || null,
+    });
+    return res;
+  } catch (err) {
+    const durationMs = Math.max(
+      0,
+      Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0)
+    );
+    emitApiLog({
+      id: `esp-${startedAt.getTime()}-${nextClientLogId++}`,
+      ts: startedAt.toISOString(),
+      tsIST: formatIstMs(startedAt),
+      channel: "ESP32",
+      caller: "browser->esp32",
+      method,
+      path,
+      status: "ERR",
+      durationMs,
+      ok: false,
+      error: err?.name === "AbortError" ? `timeout (${timeoutMs}ms)` : err?.message || "failed",
+    });
+    throw err;
+  }
+}
+
 export function createEspClient(baseUrl) {
   const base = normalizeBaseUrl(baseUrl);
 
   async function getJson(path, timeoutMs = 2800) {
     if (!base) throw new Error("No ESP32 IP configured");
-    const res = await fetchWithTimeout(`${base}${path}`, {}, timeoutMs);
+    const res = await loggedEspFetch(base, path, {}, timeoutMs);
     if (!res.ok) {
       const err = new Error(`ESP32 responded ${res.status} for ${path}`);
       err.status = res.status;
@@ -210,13 +299,13 @@ export function createEspClient(baseUrl) {
   async function sendAction(path, allowNoCorsFallback = false) {
     if (!base) throw new Error("No ESP32 IP configured");
     try {
-      const res = await fetchWithTimeout(`${base}${path}`, {
+      const res = await loggedEspFetch(base, path, {
         method: "GET",
       });
       return { ok: res.ok, opaque: false };
     } catch (err) {
       if (allowNoCorsFallback && err.name !== "AbortError") {
-        await fetchWithTimeout(`${base}${path}`, {
+        await loggedEspFetch(base, path, {
           method: "GET",
           mode: "no-cors",
         });
@@ -229,11 +318,12 @@ export function createEspClient(baseUrl) {
   return {
     base,
     getSysStatus: () => getJson("/sys/status"),
+    getTelemetryStatus: () => getJson("/telemetry/status"),
     getSettings: () => getJson("/settings"),
     getEvents: () => getJson("/events"),
     saveHolidaysCsv: async (csvText) => {
       if (!base) throw new Error("No ESP32 IP configured");
-      const res = await fetchWithTimeout(`${base}/holidays`, {
+      const res = await loggedEspFetch(base, "/holidays", {
         method: "POST",
         headers: { "Content-Type": "text/plain" },
         body: csvText,
@@ -243,7 +333,7 @@ export function createEspClient(baseUrl) {
     },
     saveBirthdaysCsv: async (csvText) => {
       if (!base) throw new Error("No ESP32 IP configured");
-      const res = await fetchWithTimeout(`${base}/birthdays`, {
+      const res = await loggedEspFetch(base, "/birthdays", {
         method: "POST",
         headers: { "Content-Type": "text/plain" },
         body: csvText,
@@ -321,7 +411,7 @@ export function createEspClient(baseUrl) {
       if (paramsObj.untilMorning) params.set("until_morning", "1");
       else if (paramsObj.hours) params.set("hours", String(paramsObj.hours));
       else if (paramsObj.minutes) params.set("minutes", String(paramsObj.minutes));
-      const res = await fetchWithTimeout(`${base}/sleep?${params.toString()}`, {}, 4500);
+      const res = await loggedEspFetch(base, `/sleep?${params.toString()}`, {}, 4500);
       if (!res.ok) throw new Error(`ESP32 responded ${res.status} for /sleep`);
       return res.text();
     },

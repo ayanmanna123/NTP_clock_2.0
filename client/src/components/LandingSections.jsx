@@ -336,6 +336,7 @@ export function ArchitectureSection() {
 
   const endpoints = [
     { path: "/sys/status", method: "GET", desc: "CPU%, die temp, RAM heap, Flash, Wi-Fi RSSI & net bytes" },
+    { path: "/telemetry/status", method: "GET", desc: "MongoDB PUT status, win-rate trigger, cooldown & heap" },
     { path: "/settings", method: "GET", desc: "Live EEPROM display toggles, brightness, custom text & sleep" },
     { path: "/events", method: "GET", desc: "Read synced holidays (/holidays.csv) & friends' birthdays" },
     { path: "/holidays", method: "POST", desc: "Overwrite public holidays CSV without touching birthdays" },
@@ -549,6 +550,7 @@ export function Footer() {
 
         <div className="flex flex-wrap items-center justify-center gap-5 text-xs font-semibold text-[#5C5C56]">
           <a href="#studio" className="transition-colors hover:text-[#111111]">Live Studio</a>
+          <a href="#analytics" className="transition-colors hover:text-[#111111]">Timeline</a>
           <a href="#why" className="transition-colors hover:text-[#111111]">Why</a>
           <a href="#features" className="transition-colors hover:text-[#111111]">Features</a>
           <a href="#architecture" className="transition-colors hover:text-[#111111]">Pinout &amp; API</a>

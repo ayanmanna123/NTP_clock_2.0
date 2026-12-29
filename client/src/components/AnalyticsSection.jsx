@@ -2,6 +2,7 @@ import { useMemo, useState } from "react"
 import {
   Activity,
   Database,
+  Download,
   RefreshCw,
   Save,
   Trash2,
@@ -9,9 +10,10 @@ import {
 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
+import { ApiTerminal } from "@/components/ApiTerminal"
 
 function fmtTime(iso, showDate = false) {
   if (!iso) return "--"
@@ -29,8 +31,80 @@ function fmtVal(v, digits = 1) {
   return n.toFixed(digits)
 }
 
+const CSV_FIELDS = [
+  "recordedAt",
+  "recordedAtIST",
+  "date",
+  "source",
+  "best",
+  "level",
+  "totalRun",
+  "score",
+  "winRate",
+  "wr1B",
+  "wr2B",
+  "wr3B",
+  "fitness",
+  "avgR",
+  "lastEpR",
+  "knowledge",
+  "coverage",
+  "uniformity",
+  "speed",
+  "trayGear",
+  "maxSpeed",
+  "best3Spd",
+  "eps",
+  "metaEps",
+  "spdEps",
+  "nnLoss",
+  "ep",
+]
+
+function downloadSnapshotsCsv(rows, range) {
+  if (!rows || rows.length === 0) return
+  const esc = (v) => {
+    const s = v === null || v === undefined ? "" : String(v)
+    return s.includes(",") || s.includes('"') || s.includes("\n")
+      ? `"${s.replace(/"/g, '""')}"`
+      : s
+  }
+  const lines = [CSV_FIELDS.join(",")]
+  for (const r of rows) {
+    lines.push(CSV_FIELDS.map((k) => esc(r[k])).join(","))
+  }
+  const blob = new Blob([lines.join("\n") + "\n"], { type: "text/csv;charset=utf-8;" })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement("a")
+  a.href = url
+  a.download = `chronoloop-snapshots-${range}.csv`
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
 function TimelineChart({ title, subtitle, accentBg = "bg-[#C4F041]", accentText = "text-[#111111]", data, liveData, series, range }) {
   const [hoverIdx, setHoverIdx] = useState(null)
+  const [hiddenKeys, setHiddenKeys] = useState(() => new Set())
+
+  const visibleSeries = useMemo(
+    () => series.filter((s) => !hiddenKeys.has(s.key)),
+    [series, hiddenKeys]
+  )
+
+  const toggleSeries = (key) => {
+    setHiddenKeys((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) {
+        next.delete(key)
+      } else if (next.size < series.length - 1) {
+        // Keep at least one line visible
+        next.add(key)
+      }
+      return next
+    })
+  }
 
   const chartW = 620
   const chartH = 190
@@ -42,11 +116,11 @@ function TimelineChart({ title, subtitle, accentBg = "bg-[#C4F041]", accentText 
   const innerH = chartH - padT - padB
 
   const computed = useMemo(() => {
-    if (!data || data.length === 0) return null
+    if (!data || data.length === 0 || visibleSeries.length === 0) return null
     let minY = Infinity
     let maxY = -Infinity
     for (const pt of data) {
-      for (const s of series) {
+      for (const s of visibleSeries) {
         const val = Number(pt[s.key])
         if (!Number.isFinite(val)) continue
         if (val < minY) minY = val
@@ -68,7 +142,7 @@ function TimelineChart({ title, subtitle, accentBg = "bg-[#C4F041]", accentText 
       data.length === 1 ? padL + innerW / 2 : padL + (i / (data.length - 1)) * innerW
     const getY = (val) => padT + innerH - ((val - minY) / ySpan) * innerH
 
-    const paths = series.map((s) => {
+    const paths = visibleSeries.map((s) => {
       let d = ""
       let started = false
       const pts = []
@@ -93,7 +167,7 @@ function TimelineChart({ title, subtitle, accentBg = "bg-[#C4F041]", accentText 
     }))
 
     return { paths, yTicks, getX, getY }
-  }, [data, series, innerW, innerH])
+  }, [data, visibleSeries, innerW, innerH])
 
   const showDate = range === "7d" || range === "all"
   const activePoint = hoverIdx !== null && data[hoverIdx] ? data[hoverIdx] : null
@@ -108,29 +182,40 @@ function TimelineChart({ title, subtitle, accentBg = "bg-[#C4F041]", accentText 
           <p className="text-[11px] opacity-80">{subtitle}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {series.map((s) => (
-            <span
-              key={s.key}
-              className={`inline-flex items-center gap-1 rounded-full border border-black/15 px-2 py-0.5 font-mono text-[10px] font-bold text-[#111111] tabular-nums ${
-                activePoint ? "bg-white ring-1 ring-black/25" : "bg-white/85"
-              }`}
-              title={
-                activePoint
-                  ? `Hovered point (${fmtTime(activePoint.recordedAt, true)})`
-                  : liveData
-                  ? "Live ESP32 value"
-                  : latestSnapshot
-                  ? `Latest saved snapshot (${fmtTime(latestSnapshot.recordedAt, true)})`
-                  : "No data yet"
-              }
-            >
-              <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: s.color }} />
-              <span className="text-[#5C5C56]">{s.label}:</span>
-              <span className="text-[#111111]">
-                {badgeSource ? fmtVal(badgeSource[s.key], s.digits ?? 2) : "--"}
-              </span>
-            </span>
-          ))}
+          {series.map((s) => {
+            const isHidden = hiddenKeys.has(s.key)
+            return (
+              <button
+                key={s.key}
+                type="button"
+                onClick={() => toggleSeries(s.key)}
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-full border border-black/15 px-2 py-0.5 font-mono text-[10px] font-bold text-[#111111] tabular-nums transition-opacity ${
+                  isHidden
+                    ? "bg-white/45 opacity-50 line-through"
+                    : activePoint
+                    ? "bg-white ring-1 ring-black/25"
+                    : "bg-white/85 hover:bg-white"
+                }`}
+                title={
+                  isHidden
+                    ? `Click to show ${s.label}`
+                    : activePoint
+                    ? `Hovered (${activePoint.recordedAtIST || fmtTime(activePoint.recordedAt, true)}) — click to hide`
+                    : liveData
+                    ? `Live ESP32 value — click to hide`
+                    : latestSnapshot
+                    ? `Latest snapshot (${latestSnapshot.recordedAtIST || fmtTime(latestSnapshot.recordedAt, true)}) — click to hide`
+                    : `Click to toggle ${s.label}`
+                }
+              >
+                <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: s.color }} />
+                <span className="text-[#5C5C56]">{s.label}:</span>
+                <span className="text-[#111111]">
+                  {badgeSource ? fmtVal(badgeSource[s.key], s.digits ?? 2) : "--"}
+                </span>
+              </button>
+            )
+          })}
         </div>
       </div>
 
@@ -287,10 +372,10 @@ function TimelineChart({ title, subtitle, accentBg = "bg-[#C4F041]", accentText 
             {activePoint && (
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-black/12 bg-[#F8F8F4] px-3 py-1.5 font-mono text-[10px]">
                 <span className="font-bold text-[#111111]">
-                  {fmtTime(activePoint.recordedAt, true)}
+                  {activePoint.recordedAtIST || fmtTime(activePoint.recordedAt, true)}
                 </span>
                 <div className="flex flex-wrap gap-3">
-                  {series.map((s) => (
+                  {visibleSeries.map((s) => (
                     <span key={s.key} className="inline-flex items-center gap-1 font-bold">
                       <span className="size-2 rounded-full" style={{ backgroundColor: s.color }} />
                       <span className="text-[#5C5C56]">{s.label}:</span>
@@ -322,6 +407,9 @@ export function AnalyticsSection({
   isConnected,
   hasGameData,
   liveData,
+  telemetryStatus,
+  apiLogs,
+  onClearApiLogs,
   onSaveNow,
   onRefresh,
   onClearHistory,
@@ -329,6 +417,12 @@ export function AnalyticsSection({
   loading,
 }) {
   const [draftUrl, setDraftUrl] = useState(backendUrl)
+  const [prevBackendUrl, setPrevBackendUrl] = useState(backendUrl)
+
+  if (backendUrl !== prevBackendUrl) {
+    setPrevBackendUrl(backendUrl)
+    setDraftUrl(backendUrl)
+  }
 
   const handleApplyUrl = (e) => {
     e.preventDefault()
@@ -336,6 +430,10 @@ export function AnalyticsSection({
   }
 
   const dbOnline = Boolean(backendHealth?.mongoConnected)
+  const latestSnapshot = snapshots && snapshots.length > 0 ? snapshots[snapshots.length - 1] : null
+  const kpiSource = liveData || latestSnapshot
+  const totalDays = backendHealth?.totalDays ?? 0
+  const totalSaved = backendHealth?.totalSnapshots ?? 0
 
   return (
     <section id="analytics" className="mx-auto max-w-6xl px-3 py-14 sm:px-6 sm:py-16 lg:py-24">
@@ -366,8 +464,8 @@ export function AnalyticsSection({
             {wsLive ? "WS LIVE" : "WS RECONNECTING"}
           </Badge>
           {dbOnline && (
-            <Badge variant="outline" className="font-mono text-[10px] px-3 py-1">
-              {backendHealth.totalSnapshots?.toLocaleString() || 0} saved
+            <Badge variant="outline" className="font-mono text-[10px] px-3 py-1 tabular-nums">
+              {totalDays} {totalDays === 1 ? "day" : "days"} • {totalSaved.toLocaleString()} saved
             </Badge>
           )}
         </div>
@@ -381,11 +479,6 @@ export function AnalyticsSection({
               <CardTitle className="flex items-center gap-2 text-base">
                 <TrendingUp className="size-4" /> Auto-Log Every 15 Minutes
               </CardTitle>
-              <CardDescription>
-                Appends only the 23 dynamic chart metrics via{" "}
-                <code className="font-mono">PUT /api/game-snapshots</code> into one daily IST
-                document in MongoDB (created automatically on first update each day).
-              </CardDescription>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex items-center gap-2 rounded-full border border-black/12 bg-white px-3 py-1.5 text-xs font-bold">
@@ -435,6 +528,16 @@ export function AnalyticsSection({
               className="h-9 rounded-xl border-black/15 bg-white px-3.5 text-xs font-bold"
             >
               <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} /> Refresh
+            </Button>
+
+            <Button
+              variant="outline"
+              disabled={snapshots.length === 0}
+              onClick={() => downloadSnapshotsCsv(snapshots, range)}
+              className="h-9 rounded-xl border-black/15 bg-white px-3 text-xs font-bold"
+              title="Export visible timeline as CSV"
+            >
+              <Download className="size-3.5" /> CSV
             </Button>
 
             <Button
@@ -495,8 +598,75 @@ export function AnalyticsSection({
               {backendHealth.mongoError}
             </div>
           )}
+
+          {isConnected && telemetryStatus && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-black/12 bg-white px-3 py-2 font-mono text-[11px]">
+              <Badge
+                variant={
+                  telemetryStatus.lastHttpCode >= 200 && telemetryStatus.lastHttpCode < 300
+                    ? "lime"
+                    : "outline"
+                }
+                className="text-[10px]"
+              >
+                ESP32 PUT: {telemetryStatus.lastHttpCode || "--"} {telemetryStatus.lastStatus || ""}
+              </Badge>
+              <span className="text-[#5C5C56]">
+                Mode: <b className="text-[#111111]">{telemetryStatus.mode || "auto"}</b>
+              </span>
+              {typeof telemetryStatus.cooldownLeftSec === "number" && (
+                <span className="text-[#5C5C56] tabular-nums">
+                  Cooldown: <b className="text-[#111111]">{telemetryStatus.cooldownLeftSec}s</b>
+                </span>
+              )}
+              {Array.isArray(telemetryStatus.currWR) && (
+                <span className="text-[#5C5C56] tabular-nums">
+                  WR:{" "}
+                  <b className="text-[#111111]">{telemetryStatus.currWR.join("/")}%</b>
+                </span>
+              )}
+              {telemetryStatus.pendingChange && (
+                <Badge variant="orange" className="text-[10px]">
+                  Pending sync
+                </Badge>
+              )}
+              {telemetryStatus.failCount > 0 && (
+                <span className="font-bold text-[#B0262A]">
+                  Fails: {telemetryStatus.failCount}
+                </span>
+              )}
+            </div>
+          )}
         </CardContent>
       </Card>
+
+      {/* Summary KPI Strip */}
+      <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        {[
+          { label: "Best Score", val: fmtVal(kpiSource?.best, 0), bg: "bg-[#C4F041]" },
+          { label: "Level", val: fmtVal(kpiSource?.level, 0), bg: "bg-white" },
+          { label: "Overall WR", val: kpiSource ? `${fmtVal(kpiSource.winRate, 0)}%` : "--", bg: "bg-[#4F8CFF] text-white" },
+          { label: "Episodes", val: fmtVal(kpiSource?.ep, 0), bg: "bg-[#FFF1A8]" },
+          { label: "Avg Reward", val: fmtVal(kpiSource?.avgR, 1), bg: "bg-[#9DB89A]" },
+          {
+            label: liveData ? "Source" : "Saved Entries",
+            val: liveData ? "LIVE ESP32" : totalSaved.toLocaleString(),
+            bg: "bg-[#EFEFEA]",
+          },
+        ].map((k) => (
+          <div
+            key={k.label}
+            className={`rounded-2xl border border-black/12 px-3.5 py-2.5 ${k.bg}`}
+          >
+            <p className="text-[10px] font-bold uppercase tracking-wider opacity-75">{k.label}</p>
+            <p className="mt-0.5 font-mono text-lg font-extrabold tabular-nums">{k.val}</p>
+          </div>
+        ))}
+      </div>
+
+      <p className="mb-3 text-[11px] font-medium text-[#5C5C56]">
+        Tip: Click any badge inside a chart header to hide/show that line and auto-zoom the Y-axis.
+      </p>
 
       {/* 6 Comprehensive Real-Time Timeline Charts */}
       <div className="grid gap-4 lg:grid-cols-2">
@@ -589,6 +759,14 @@ export function AnalyticsSection({
           ]}
         />
       </div>
+
+      {/* Live API Call Terminal (ESP32 LAN + Backend / MongoDB) */}
+      <ApiTerminal
+        logs={apiLogs}
+        onClear={onClearApiLogs}
+        wsLive={wsLive}
+        isConnected={isConnected}
+      />
     </section>
   )
 }

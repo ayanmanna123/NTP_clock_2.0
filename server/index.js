@@ -78,7 +78,16 @@ app.use(
 );
 app.use(express.json({ limit: "256kb" }));
 
-// Log every incoming API request cleanly (visible in Render Logs & local console)
+const MAX_API_LOGS = 200;
+const apiLogs = [];
+let nextApiLogId = 1;
+
+function getIstTimeWithMs(dateObj = new Date()) {
+  const ist = new Date(dateObj.getTime() + 5.5 * 60 * 60 * 1000);
+  return `${ist.toISOString().slice(11, 23)} IST`;
+}
+
+// Log every incoming API request cleanly (Render Logs + live WebSocket terminal)
 app.use((req, res, next) => {
   const start = Date.now();
   const origin = req.headers.origin || "no-origin (ESP32/CLI)";
@@ -89,9 +98,37 @@ app.use((req, res, next) => {
 
   res.on("finish", () => {
     const ms = Date.now() - start;
+    const now = new Date();
     console.log(
-      `[API] ${new Date().toISOString()} | ${req.method} ${req.originalUrl} -> ${res.statusCode} (${ms}ms) | origin=${origin} | ip=${ip}`
+      `[API] ${now.toISOString()} | ${req.method} ${req.originalUrl} -> ${res.statusCode} (${ms}ms) | origin=${origin} | ip=${ip}`
     );
+
+    // Avoid self-logging /api/logs polls
+    if (req.originalUrl.startsWith("/api/logs")) return;
+
+    const caller =
+      req.body?.source === "esp32"
+        ? "esp32"
+        : req.headers.origin
+        ? "browser"
+        : "esp32/cli";
+    const entry = {
+      id: `srv-${now.getTime()}-${nextApiLogId++}`,
+      ts: now.toISOString(),
+      tsIST: getIstTimeWithMs(now),
+      channel: "BACKEND",
+      caller,
+      method: req.method,
+      path: req.originalUrl,
+      status: res.statusCode,
+      durationMs: ms,
+      ok: res.statusCode >= 200 && res.statusCode < 400,
+      ip,
+      bytes: Number(res.getHeader("content-length")) || null,
+    };
+    apiLogs.push(entry);
+    if (apiLogs.length > MAX_API_LOGS) apiLogs.shift();
+    broadcastWs({ type: "api:log", log: entry });
   });
   next();
 });
@@ -134,19 +171,27 @@ async function countTotalEntries() {
 }
 
 async function appendDailySnapshot({ payload, source, espUrl }) {
+  const dynamic = pickDynamicFields(payload);
+  if (Object.keys(dynamic).length === 0) {
+    const err = new Error("No valid dynamic snapshot fields provided");
+    err.statusCode = 400;
+    throw err;
+  }
+
   const now = new Date();
   const dateKey = getIstDateKey(now);
   const istLabel = getIstTimestamp(now);
+  const cleanEspUrl = String(espUrl || "").trim().slice(0, 128);
   const entry = {
     _id: new mongoose.Types.ObjectId(),
     recordedAt: now,
     recordedAtIST: istLabel,
     source,
-    ...pickDynamicFields(payload),
+    ...dynamic,
   };
 
   const setFields = { updatedAt: now, updatedAtIST: istLabel };
-  if (espUrl) setFields.espUrl = espUrl;
+  if (cleanEspUrl) setFields.espUrl = cleanEspUrl;
 
   const doc = await GameSnapshot.findOneAndUpdate(
     { date: dateKey },
@@ -159,19 +204,25 @@ async function appendDailySnapshot({ payload, source, espUrl }) {
   ).lean();
 
   const createdNewDay = (doc?.entries?.length || 0) === 1;
-  const totalSnapshots = await countTotalEntries().catch(() => null);
+  const [totalSnapshots, totalDays] = await Promise.all([
+    countTotalEntries().catch(() => null),
+    GameSnapshot.countDocuments().catch(() => null),
+  ]);
   lastSavedAt = now;
 
   broadcastWs({
     type: "snapshot:created",
     date: dateKey,
-    snapshot: { ...entry, date: dateKey, espUrl: doc?.espUrl || espUrl || "" },
+    snapshot: { ...entry, date: dateKey, espUrl: doc?.espUrl || cleanEspUrl },
     totalSnapshots,
+    totalDays,
     lastSavedAt: now,
   });
 
-  return { doc, entry, dateKey, createdNewDay, totalSnapshots };
+  return { doc, entry, dateKey, createdNewDay, totalSnapshots, totalDays };
 }
+
+let mongoRetryTimer = null;
 
 async function connectMongo() {
   if (isPlaceholderUri(MONGODB_URI)) {
@@ -182,6 +233,10 @@ async function connectMongo() {
   try {
     await mongoose.connect(MONGODB_URI);
     mongoError = "";
+    if (mongoRetryTimer) {
+      clearTimeout(mongoRetryTimer);
+      mongoRetryTimer = null;
+    }
     console.log("[DB] Connected to MongoDB successfully.");
 
     // Remove any legacy single-snapshot documents that predate the daily bucket schema
@@ -223,6 +278,12 @@ async function connectMongo() {
   } catch (err) {
     mongoError = err.message || "MongoDB connection failed";
     console.error("[DB] Connection error:", mongoError);
+    if (!mongoRetryTimer) {
+      mongoRetryTimer = setTimeout(() => {
+        mongoRetryTimer = null;
+        connectMongo();
+      }, 10000);
+    }
   }
 }
 
@@ -263,6 +324,17 @@ function downsample(items, maxPoints) {
   }
   return out;
 }
+
+// Recent backend API logs for the live web terminal
+app.get("/api/logs", (_req, res) => {
+  res.json({ ok: true, logs: apiLogs });
+});
+
+app.delete("/api/logs", (_req, res) => {
+  apiLogs.length = 0;
+  broadcastWs({ type: "api:logs:cleared" });
+  res.json({ ok: true });
+});
 
 // Health & status
 app.get("/api/health", async (_req, res) => {
@@ -325,7 +397,8 @@ app.put("/api/game-snapshots", async (req, res) => {
       recordedAt: entry.recordedAt,
     });
   } catch (err) {
-    res.status(500).json({ ok: false, error: err.message || "Failed to save snapshot" });
+    const status = err.statusCode || 500;
+    res.status(status).json({ ok: false, error: err.message || "Failed to save snapshot" });
   }
 });
 
@@ -371,7 +444,7 @@ app.delete("/api/game-snapshots", async (_req, res) => {
   try {
     const result = await GameSnapshot.deleteMany({});
     lastSavedAt = null;
-    broadcastWs({ type: "snapshots:cleared", deleted: result.deletedCount });
+    broadcastWs({ type: "snapshots:cleared", deleted: result.deletedCount, totalDays: 0 });
     res.json({ ok: true, deleted: result.deletedCount });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message || "Failed to clear snapshots" });
@@ -402,12 +475,22 @@ async function pollEspAndSave() {
   }
 }
 
-connectMongo().then(() => {
-  httpServer.listen(PORT, () => {
-    console.log(`[API] Backend listening on http://localhost:${PORT} (WebSocket at /ws)`);
-    if (ESP32_URL) {
-      console.log(`[POLL] Auto-polling ${ESP32_URL}/game/status every 15m`);
-      setInterval(pollEspAndSave, 15 * 60 * 1000);
-    }
-  });
+// Clean JSON error handler for malformed JSON bodies and CORS rejections
+app.use((err, _req, res, _next) => {
+  if (err?.type === "entity.parse.failed") {
+    return res.status(400).json({ ok: false, error: "Malformed JSON body" });
+  }
+  if (typeof err?.message === "string" && err.message.startsWith("CORS blocked")) {
+    return res.status(403).json({ ok: false, error: err.message });
+  }
+  return res.status(500).json({ ok: false, error: err?.message || "Internal server error" });
 });
+
+httpServer.listen(PORT, () => {
+  console.log(`[API] Backend listening on http://localhost:${PORT} (WebSocket at /ws)`);
+  if (ESP32_URL) {
+    console.log(`[POLL] Auto-polling ${ESP32_URL}/game/status every 15m`);
+    setInterval(pollEspAndSave, 15 * 60 * 1000);
+  }
+});
+connectMongo();

@@ -25,6 +25,7 @@ import {
 } from "@/components/LandingSections"
 import {
   DEFAULT_DISPLAY_SETTINGS,
+  clearClientApiLogs,
   clearSavedEspUrl,
   createBackendClient,
   createEspClient,
@@ -32,6 +33,7 @@ import {
   loadSavedEspUrl,
   saveBackendUrl,
   saveEspUrl,
+  subscribeApiLogs,
 } from "@/lib/esp32Api"
 
 export default function App() {
@@ -52,6 +54,8 @@ export default function App() {
   const [settingsSynced, setSettingsSynced] = useState(false)
 
   const [sysStatus, setSysStatus] = useState(null)
+  const [telemetryStatus, setTelemetryStatus] = useState(null)
+  const [apiLogs, setApiLogs] = useState([])
   const [gameStatus, setGameStatus] = useState(null)
   const [eventsData, setEventsData] = useState(null)
   const [stopwatch, setStopwatch] = useState({
@@ -80,10 +84,15 @@ export default function App() {
 
   const swStartRef = useRef(0)
   const swBaseRef = useRef(0)
+  const swActiveRef = useRef(false)
   const toastTimeoutRef = useRef(null)
   const gameStatusRef = useRef(null)
   const nextAutoSaveAtRef = useRef(0)
   const autoSaveInFlightRef = useRef(false)
+
+  useEffect(() => {
+    swActiveRef.current = stopwatch.active
+  }, [stopwatch.active])
 
   useEffect(() => {
     try {
@@ -145,17 +154,25 @@ export default function App() {
     setSettingsSynced(true)
   }, [])
 
-  // Poll live ESP32 telemetry
+  // Manual sequential refresh (never bursts parallel HTTP requests at single-threaded ESP32)
   const syncFromDevice = useCallback(async () => {
     if (!isConnected) return
     try {
-      const [sys, sw, gm, st] = await Promise.all([
-        client.getSysStatus(),
-        client.getStopwatchStatus().catch(() => null),
-        client.getGameStatus().catch(() => null),
-        client.getSettings().catch(() => null),
-      ])
+      const sys = await client.getSysStatus()
       setSysStatus(sys)
+      const gm = await client.getGameStatus().catch(() => null)
+      if (gm) setGameStatus(gm)
+      const sw = await client.getStopwatchStatus().catch(() => null)
+      if (sw) {
+        swBaseRef.current = sw.elapsed || 0
+        swStartRef.current = Date.now()
+        setStopwatch({
+          active: Boolean(sw.active),
+          elapsed: sw.elapsed || 0,
+          show: Boolean(sw.show),
+        })
+      }
+      const st = await client.getSettings().catch(() => null)
       if (st) {
         applyRemoteSettings(st)
       } else if (gm) {
@@ -166,18 +183,8 @@ export default function App() {
         }))
         setSettingsSynced(false)
       }
-      if (sw) {
-        swBaseRef.current = sw.elapsed || 0
-        swStartRef.current = Date.now()
-        setStopwatch({
-          active: Boolean(sw.active),
-          elapsed: sw.elapsed || 0,
-          show: Boolean(sw.show),
-        })
-      }
-      if (gm) {
-        setGameStatus(gm)
-      }
+      const telem = await client.getTelemetryStatus().catch(() => null)
+      if (telem) setTelemetryStatus(telem)
       setLastError("")
     } catch (err) {
       setLastError(
@@ -185,12 +192,6 @@ export default function App() {
       )
     }
   }, [isConnected, client, applyRemoteSettings])
-
-  useEffect(() => {
-    if (!autoPoll || !isConnected) return
-    const id = setInterval(syncFromDevice, 2000)
-    return () => clearInterval(id)
-  }, [autoPoll, isConnected, syncFromDevice])
 
   const refreshAnalytics = useCallback(async () => {
     setLoadingAnalytics(true)
@@ -253,6 +254,39 @@ export default function App() {
     [backendClient, espUrl, refreshAnalytics, flashToast]
   )
 
+  // Subscribe to live browser -> ESP32 LAN API call logs
+  useEffect(() => {
+    return subscribeApiLogs((entry) => {
+      setApiLogs((prev) => {
+        if (prev.some((l) => l.id === entry.id)) return prev
+        const next = [...prev, entry]
+        return next.length > 300 ? next.slice(next.length - 300) : next
+      })
+    })
+  }, [])
+
+  // Load recent backend API logs on startup / backend URL change
+  useEffect(() => {
+    let cancelled = false
+    backendClient
+      .getLogs()
+      .then((res) => {
+        if (cancelled || !Array.isArray(res?.logs)) return
+        setApiLogs((prev) => {
+          const seen = new Set(prev.map((l) => l.id))
+          const merged = [...res.logs.filter((l) => !seen.has(l.id)), ...prev]
+          merged.sort((a, b) => new Date(a.ts) - new Date(b.ts))
+          return merged.length > 300 ? merged.slice(merged.length - 300) : merged
+        })
+      })
+      .catch(() => {
+        // ignore if backend offline
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [backendClient])
+
   // Real-time WebSocket stream for instant MongoDB graph updates
   useEffect(() => {
     const clean = (backendUrl || "").trim().replace(/\/+$/, "")
@@ -262,6 +296,7 @@ export default function App() {
     let ws = null
     let closedByUs = false
     let reconnectTimer = null
+    let hasConnectedOnce = false
 
     const connectWs = () => {
       if (closedByUs) return
@@ -274,7 +309,13 @@ export default function App() {
       }
 
       ws.onopen = () => {
-        if (!closedByUs) setWsLive(true)
+        if (!closedByUs) {
+          setWsLive(true)
+          if (hasConnectedOnce) {
+            refreshAnalytics()
+          }
+          hasConnectedOnce = true
+        }
       }
 
       ws.onmessage = (event) => {
@@ -296,14 +337,26 @@ export default function App() {
                 typeof msg.totalSnapshots === "number"
                   ? msg.totalSnapshots
                   : (prev?.totalSnapshots || 0) + 1,
+              totalDays:
+                typeof msg.totalDays === "number"
+                  ? msg.totalDays
+                  : prev?.totalDays || 1,
               lastSavedAt: msg.lastSavedAt || msg.snapshot.recordedAt,
             }))
           } else if (msg.type === "snapshots:cleared") {
             setSnapshots([])
             setTotalInRange(0)
             setBackendHealth((prev) =>
-              prev ? { ...prev, totalSnapshots: 0, lastSavedAt: null } : prev
+              prev ? { ...prev, totalSnapshots: 0, totalDays: 0, lastSavedAt: null } : prev
             )
+          } else if (msg.type === "api:log" && msg.log) {
+            setApiLogs((prev) => {
+              if (prev.some((l) => l.id === msg.log.id)) return prev
+              const next = [...prev, msg.log]
+              return next.length > 300 ? next.slice(next.length - 300) : next
+            })
+          } else if (msg.type === "api:logs:cleared") {
+            setApiLogs((prev) => prev.filter((l) => l.channel !== "BACKEND"))
           }
         } catch {
           // ignore malformed frames
@@ -329,7 +382,7 @@ export default function App() {
       ws?.close()
       setWsLive(false)
     }
-  }, [backendUrl])
+  }, [backendUrl, refreshAnalytics])
 
   // Automatic 15-minute POST to MongoDB whenever enabled & connected to ESP32
   useEffect(() => {
@@ -354,33 +407,108 @@ export default function App() {
     return () => clearInterval(tick)
   }, [autoLogDb, isConnected, saveGameSnapshot])
 
-  // Fast sequential polling for Tri-Agent RL Game Mode telemetry (350ms while connected)
+  // Single sequential ESP32 scheduler (strictly 1 HTTP request in flight at a time — no bursts)
+  //   /game/status      -> 750ms when Game Mode is ON, 2.5s when OFF
+  //   /sys/status       -> 3s
+  //   /stopwatch/status -> 1.5s when running, 5s when idle
+  //   /settings         -> 15s (also updated immediately on Save)
+  //   /telemetry/status -> 15s
   useEffect(() => {
-    if (!isConnected) return
+    if (!isConnected || !autoPoll) return
     let cancelled = false
     let timerId = null
 
-    const pollGame = async () => {
-      if (cancelled) return
-      if (document.hidden) {
-        timerId = setTimeout(pollGame, 1000)
-        return
-      }
-      try {
-        const gm = await client.getGameStatus()
-        if (!cancelled && gm) setGameStatus(gm)
-        if (!cancelled) timerId = setTimeout(pollGame, gm?.enabled ? 350 : 1500)
-      } catch {
-        if (!cancelled) timerId = setTimeout(pollGame, 1500)
-      }
+    const now = Date.now()
+    const due = {
+      game: now + 750,
+      sys: now + 3000,
+      sw: now + 3500,
+      settings: now + 15000,
+      telem: now + 15000,
     }
 
-    pollGame()
+    const scheduleNext = () => {
+      if (cancelled) return
+      const nextDue = Math.min(due.game, due.sys, due.sw, due.settings, due.telem)
+      const waitMs = Math.max(120, nextDue - Date.now())
+      timerId = setTimeout(runTick, waitMs)
+    }
+
+    const runTick = async () => {
+      if (cancelled) return
+      if (document.hidden) {
+        timerId = setTimeout(runTick, 1500)
+        return
+      }
+
+      const t = Date.now()
+      // Pick the single most overdue endpoint
+      const tasks = [
+        { key: "game", at: due.game },
+        { key: "sys", at: due.sys },
+        { key: "sw", at: due.sw },
+        { key: "settings", at: due.settings },
+        { key: "telem", at: due.telem },
+      ].sort((a, b) => a.at - b.at)
+
+      const picked = tasks[0]
+      if (picked.at > t) {
+        scheduleNext()
+        return
+      }
+
+      try {
+        if (picked.key === "game") {
+          const gm = await client.getGameStatus()
+          if (!cancelled && gm) setGameStatus(gm)
+          due.game = Date.now() + (gm?.enabled ? 750 : 2500)
+        } else if (picked.key === "sys") {
+          const sys = await client.getSysStatus()
+          if (!cancelled && sys) {
+            setSysStatus(sys)
+            setLastError("")
+          }
+          due.sys = Date.now() + 3000
+        } else if (picked.key === "sw") {
+          const sw = await client.getStopwatchStatus()
+          if (!cancelled && sw) {
+            swBaseRef.current = sw.elapsed || 0
+            swStartRef.current = Date.now()
+            setStopwatch({
+              active: Boolean(sw.active),
+              elapsed: sw.elapsed || 0,
+              show: Boolean(sw.show),
+            })
+          }
+          due.sw = Date.now() + (sw?.active || swActiveRef.current ? 1500 : 5000)
+        } else if (picked.key === "settings") {
+          const st = await client.getSettings()
+          if (!cancelled && st) applyRemoteSettings(st)
+          due.settings = Date.now() + 15000
+        } else if (picked.key === "telem") {
+          const telem = await client.getTelemetryStatus()
+          if (!cancelled && telem) setTelemetryStatus(telem)
+          due.telem = Date.now() + 15000
+        }
+      } catch (err) {
+        const retryMs = picked.key === "game" ? 2500 : picked.key === "sys" ? 4000 : 15000
+        due[picked.key] = Date.now() + retryMs
+        if (!cancelled && picked.key === "sys") {
+          setLastError(
+            err.message || "Connection dropped. Check that your ESP32 is powered and reachable."
+          )
+        }
+      }
+
+      scheduleNext()
+    }
+
+    scheduleNext()
     return () => {
       cancelled = true
       if (timerId) clearTimeout(timerId)
     }
-  }, [isConnected, client])
+  }, [isConnected, autoPoll, client, applyRemoteSettings])
 
   // Connect handler (saves IP in localStorage immediately and fetches real ESP32 state)
   const handleConnect = async (nextUrl) => {
@@ -390,15 +518,15 @@ export default function App() {
     setLastError("")
     const targetClient = createEspClient(nextUrl)
     try {
-      const [sys, gm, sw, st, ev] = await Promise.all([
-        targetClient.getSysStatus(),
-        targetClient.getGameStatus().catch(() => null),
-        targetClient.getStopwatchStatus().catch(() => null),
-        targetClient.getSettings().catch(() => null),
-        targetClient.getEvents().catch(() => null),
-      ])
+      const sys = await targetClient.getSysStatus()
       setSysStatus(sys)
+      const gm = await targetClient.getGameStatus().catch(() => null)
       if (gm) setGameStatus(gm)
+      const sw = await targetClient.getStopwatchStatus().catch(() => null)
+      const st = await targetClient.getSettings().catch(() => null)
+      const ev = await targetClient.getEvents().catch(() => null)
+      const telem = await targetClient.getTelemetryStatus().catch(() => null)
+      if (telem) setTelemetryStatus(telem)
       if (ev) setEventsData(ev)
       if (st) {
         applyRemoteSettings(st)
@@ -437,6 +565,7 @@ export default function App() {
   const handleDisconnect = () => {
     setIsConnected(false)
     setSysStatus(null)
+    setTelemetryStatus(null)
     setGameStatus(null)
     setEventsData(null)
     setSettings(DEFAULT_DISPLAY_SETTINGS)
@@ -451,17 +580,23 @@ export default function App() {
     if (!saved) return
     let cancelled = false
     const tc = createEspClient(saved)
-    Promise.all([
-      tc.getSysStatus(),
-      tc.getGameStatus().catch(() => null),
-      tc.getStopwatchStatus().catch(() => null),
-      tc.getSettings().catch(() => null),
-      tc.getEvents().catch(() => null),
-    ])
-      .then(([sys, gm, sw, st, ev]) => {
+    ;(async () => {
+      try {
+        const sys = await tc.getSysStatus()
         if (cancelled) return
         setSysStatus(sys)
+        const gm = await tc.getGameStatus().catch(() => null)
+        if (cancelled) return
         if (gm) setGameStatus(gm)
+        const sw = await tc.getStopwatchStatus().catch(() => null)
+        if (cancelled) return
+        const st = await tc.getSettings().catch(() => null)
+        if (cancelled) return
+        const ev = await tc.getEvents().catch(() => null)
+        if (cancelled) return
+        const telem = await tc.getTelemetryStatus().catch(() => null)
+        if (cancelled) return
+        if (telem) setTelemetryStatus(telem)
         if (ev) setEventsData(ev)
         if (st) {
           applyRemoteSettings(st)
@@ -483,10 +618,10 @@ export default function App() {
           })
         }
         setIsConnected(true)
-      })
-      .catch(() => {
+      } catch {
         // leave disconnected silently until user clicks Connect
-      })
+      }
+    })()
     return () => {
       cancelled = true
     }
@@ -880,6 +1015,17 @@ export default function App() {
           isConnected={isConnected}
           hasGameData={Boolean(gameStatus)}
           liveData={gameStatus}
+          telemetryStatus={telemetryStatus}
+          apiLogs={apiLogs}
+          onClearApiLogs={async () => {
+            clearClientApiLogs()
+            setApiLogs([])
+            try {
+              await backendClient.clearLogs()
+            } catch {
+              // ignore if backend offline
+            }
+          }}
           onSaveNow={() => saveGameSnapshot(false)}
           onRefresh={refreshAnalytics}
           onClearHistory={async () => {
