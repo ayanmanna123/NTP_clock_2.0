@@ -30,6 +30,7 @@ export const DYNAMIC_SNAPSHOT_FIELDS = [
 const snapshotEntrySchema = new mongoose.Schema(
   {
     recordedAt: { type: Date, default: Date.now, required: true },
+    recordedAtIST: { type: String, default: "" },
     source: { type: String, enum: ["browser", "server", "esp32"], default: "esp32" },
 
     // Score, Best & Level
@@ -79,6 +80,7 @@ const dailyGameSnapshotSchema = new mongoose.Schema(
     date: { type: String, required: true, unique: true, index: true }, // "YYYY-MM-DD" in IST
     espUrl: { type: String, default: "" },
     updatedAt: { type: Date, default: Date.now },
+    updatedAtIST: { type: String, default: "" },
     entries: { type: [snapshotEntrySchema], default: [] },
   },
   {

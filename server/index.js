@@ -109,6 +109,11 @@ function getIstDateKey(dateObj = new Date()) {
   return new Date(dateObj.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
 }
 
+function getIstTimestamp(dateObj = new Date()) {
+  const ist = new Date(dateObj.getTime() + IST_OFFSET_MS);
+  return `${ist.toISOString().replace("T", " ").slice(0, 19)} IST`;
+}
+
 function pickDynamicFields(raw) {
   const clean = {};
   for (const key of DYNAMIC_SNAPSHOT_FIELDS) {
@@ -131,14 +136,16 @@ async function countTotalEntries() {
 async function appendDailySnapshot({ payload, source, espUrl }) {
   const now = new Date();
   const dateKey = getIstDateKey(now);
+  const istLabel = getIstTimestamp(now);
   const entry = {
     _id: new mongoose.Types.ObjectId(),
     recordedAt: now,
+    recordedAtIST: istLabel,
     source,
     ...pickDynamicFields(payload),
   };
 
-  const setFields = { updatedAt: now };
+  const setFields = { updatedAt: now, updatedAtIST: istLabel };
   if (espUrl) setFields.espUrl = espUrl;
 
   const doc = await GameSnapshot.findOneAndUpdate(
@@ -183,6 +190,30 @@ async function connectMongo() {
       console.log(`[DB] Deleted ${legacy.deletedCount} legacy single-snapshot document(s).`);
     }
     await GameSnapshot.syncIndexes();
+
+    // Backfill human-readable IST strings on any existing daily docs/entries missing them
+    const missingIst = await GameSnapshot.find({
+      $or: [
+        { updatedAtIST: { $in: [null, ""] } },
+        { updatedAtIST: { $exists: false } },
+        { "entries.recordedAtIST": { $in: [null, ""] } },
+        { "entries.recordedAtIST": { $exists: false } },
+      ],
+    });
+    for (const doc of missingIst) {
+      let changed = false;
+      if (!doc.updatedAtIST && doc.updatedAt) {
+        doc.updatedAtIST = getIstTimestamp(new Date(doc.updatedAt));
+        changed = true;
+      }
+      for (const e of doc.entries || []) {
+        if (!e.recordedAtIST && e.recordedAt) {
+          e.recordedAtIST = getIstTimestamp(new Date(e.recordedAt));
+          changed = true;
+        }
+      }
+      if (changed) await doc.save();
+    }
 
     const latest = await GameSnapshot.findOne({}, { updatedAt: 1, entries: { $slice: -1 } })
       .sort({ date: -1 })
