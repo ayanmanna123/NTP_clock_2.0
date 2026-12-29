@@ -1017,6 +1017,7 @@ export default function App() {
           liveData={gameStatus}
           telemetryStatus={telemetryStatus}
           apiLogs={apiLogs}
+          backendClient={backendClient}
           onClearApiLogs={async () => {
             clearClientApiLogs()
             setApiLogs([])

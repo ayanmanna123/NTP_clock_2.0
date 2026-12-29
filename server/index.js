@@ -438,6 +438,75 @@ app.get("/api/game-snapshots", async (req, res) => {
   }
 });
 
+// Summary list of every IST daily bucket document (for Daily Breakdown table & Calendar view)
+app.get("/api/days", async (_req, res) => {
+  if (!requireDb(res)) return;
+  try {
+    const docs = await GameSnapshot.find({}).sort({ date: -1 }).lean();
+    const days = docs.map((doc) => {
+      const entries = Array.isArray(doc.entries) ? doc.entries : [];
+      let minWr = Infinity;
+      let maxWr = -Infinity;
+      let bestScore = -Infinity;
+      let maxLevel = -Infinity;
+      let sumAvgR = 0;
+      let countAvgR = 0;
+
+      for (const e of entries) {
+        if (Number.isFinite(e.winRate)) {
+          if (e.winRate < minWr) minWr = e.winRate;
+          if (e.winRate > maxWr) maxWr = e.winRate;
+        }
+        if (Number.isFinite(e.best) && e.best > bestScore) bestScore = e.best;
+        if (Number.isFinite(e.level) && e.level > maxLevel) maxLevel = e.level;
+        if (Number.isFinite(e.avgR)) {
+          sumAvgR += e.avgR;
+          countAvgR++;
+        }
+      }
+      const lastEntry = entries.length > 0 ? entries[entries.length - 1] : null;
+      return {
+        date: doc.date,
+        entryCount: entries.length,
+        minWinRate: Number.isFinite(minWr) ? minWr : null,
+        maxWinRate: Number.isFinite(maxWr) ? maxWr : null,
+        lastWinRate: Number.isFinite(lastEntry?.winRate) ? lastEntry.winRate : null,
+        bestScore: Number.isFinite(bestScore) ? bestScore : null,
+        maxLevel: Number.isFinite(maxLevel) ? maxLevel : null,
+        lastEpisodes: Number.isFinite(lastEntry?.ep) ? lastEntry.ep : null,
+        avgReward: countAvgR > 0 ? Number((sumAvgR / countAvgR).toFixed(2)) : null,
+        espUrl: doc.espUrl || "",
+        updatedAt: doc.updatedAt || lastEntry?.recordedAt || null,
+        updatedAtIST: doc.updatedAtIST || lastEntry?.recordedAtIST || "",
+      };
+    });
+    res.json({ ok: true, days });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message || "Failed to load daily summaries" });
+  }
+});
+
+// Full entries for a single IST day ("YYYY-MM-DD") for side-by-side day comparison
+app.get("/api/days/:date", async (req, res) => {
+  if (!requireDb(res)) return;
+  const dateKey = String(req.params.date || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) {
+    return res.status(400).json({ ok: false, error: "Invalid date format (expected YYYY-MM-DD)" });
+  }
+  try {
+    const doc = await GameSnapshot.findOne({ date: dateKey }).lean();
+    if (!doc) {
+      return res.json({ ok: true, date: dateKey, entries: [] });
+    }
+    const entries = (doc.entries || [])
+      .map((e) => ({ ...e, date: doc.date, espUrl: doc.espUrl || "" }))
+      .sort((a, b) => new Date(a.recordedAt) - new Date(b.recordedAt));
+    res.json({ ok: true, date: doc.date, updatedAtIST: doc.updatedAtIST || "", entries });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message || "Failed to load day entries" });
+  }
+});
+
 // Clear stored history
 app.delete("/api/game-snapshots", async (_req, res) => {
   if (!requireDb(res)) return;

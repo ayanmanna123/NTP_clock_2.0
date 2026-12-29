@@ -14,6 +14,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Switch } from "@/components/ui/switch"
 import { ApiTerminal } from "@/components/ApiTerminal"
+import { DailyInsights } from "@/components/DailyInsights"
 
 function fmtTime(iso, showDate = false) {
   if (!iso) return "--"
@@ -410,6 +411,7 @@ export function AnalyticsSection({
   telemetryStatus,
   apiLogs,
   onClearApiLogs,
+  backendClient,
   onSaveNow,
   onRefresh,
   onClearHistory,
@@ -759,6 +761,13 @@ export function AnalyticsSection({
           ]}
         />
       </div>
+
+      {/* Daily Breakdown Table / Calendar + Side-by-Side Two-Day Compare */}
+      <DailyInsights
+        backendClient={backendClient}
+        snapshots={snapshots}
+        dbOnline={dbOnline}
+      />
 
       {/* Live API Call Terminal (ESP32 LAN + Backend / MongoDB) */}
       <ApiTerminal

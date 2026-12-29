@@ -1,0 +1,19 @@
+{
+  "name": "ChronoLoop — ESP32 WiFi NTP Matrix Clock",
+  "short_name": "ChronoLoop",
+  "description": "Control your ESP32-C3 MAX7219 matrix clock, AI Pong game, live telemetry, and MongoDB daily history.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#F5F5F0",
+  "theme_color": "#111111",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

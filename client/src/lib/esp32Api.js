@@ -59,6 +59,20 @@ export function createBackendClient(baseUrl) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.json();
     },
+    getDays: async () => {
+      const res = await fetchWithTimeout(`${base}/api/days`, {}, 15000);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    },
+    getDayEntries: async (dateKey) => {
+      const res = await fetchWithTimeout(
+        `${base}/api/days/${encodeURIComponent(dateKey)}`,
+        {},
+        15000
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    },
     putSnapshot: async (data, espUrl) => {
       const res = await fetchWithTimeout(
         `${base}/api/game-snapshots`,
