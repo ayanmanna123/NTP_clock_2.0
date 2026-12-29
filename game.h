@@ -2995,12 +2995,17 @@ public:
     return json;
   }
 
+  void getWinRates(int &wrAll, int &wr1, int &wr2, int &wr3) const {
+    wrAll = (rlAgent.episodes > 0) ? ((rlAgent.wins * 100) / rlAgent.episodes) : 0;
+    wr1 = (ballEp[0] > 0) ? (int)((ballWins[0] * 100ULL) / ballEp[0]) : 0;
+    wr2 = (ballEp[1] > 0) ? (int)((ballWins[1] * 100ULL) / ballEp[1]) : 0;
+    wr3 = (ballEp[2] > 0) ? (int)((ballWins[2] * 100ULL) / ballEp[2]) : 0;
+  }
+
   // Compact payload containing ONLY the dynamic metrics plotted on the timeline charts (~350 B vs ~2 KB)
   String getDynamicSnapshotJson() const {
-    int winPct = (rlAgent.episodes > 0) ? ((rlAgent.wins * 100) / rlAgent.episodes) : 0;
-    int wr1B = (ballEp[0] > 0) ? (int)((ballWins[0] * 100ULL) / ballEp[0]) : 0;
-    int wr2B = (ballEp[1] > 0) ? (int)((ballWins[1] * 100ULL) / ballEp[1]) : 0;
-    int wr3B = (ballEp[2] > 0) ? (int)((ballWins[2] * 100ULL) / ballEp[2]) : 0;
+    int winPct = 0, wr1B = 0, wr2B = 0, wr3B = 0;
+    getWinRates(winPct, wr1B, wr2B, wr3B);
 
     String json;
     json.reserve(420);

@@ -183,20 +183,25 @@ bool gameClockForceRedraw = false;
 const char *ssid = "aniket_4g";       // SSID of local network
 const char *password = "kolkata2003"; // Password on network
 
-// Direct ESP32 -> Render/MongoDB telemetry POST (every 15 minutes)
+// Direct ESP32 -> Render/MongoDB telemetry PUT (event-driven: on any win-rate change, 30s min cooldown)
 // Paste your deployed Render endpoint here, e.g.:
 //   "https://your-service.onrender.com/api/game-snapshots"
 // Leave empty "" to disable direct uploads from the ESP32.
 const char *telemetryEndpoint = "https://ntp-clock-2-0.onrender.com/api/game-snapshots";
-const unsigned long TELEMETRY_INTERVAL_MS   = 15UL * 60UL * 1000UL; // 15 minutes after HTTP 2xx
-const unsigned long TELEMETRY_RETRY_MS      = 60UL * 1000UL;        // Retry in 60s after failure (lets Render finish waking)
-const unsigned long TELEMETRY_SLOW_RETRY_MS = 5UL * 60UL * 1000UL;  // Back off to 5m after repeated failures
-const unsigned long TELEMETRY_BOOT_DELAY_MS = 15UL * 1000UL;        // Let NTP/game settle after boot
-const uint8_t TELEMETRY_MAX_FAST_RETRIES    = 5;
+const unsigned long TELEMETRY_MIN_INTERVAL_MS = 30UL * 1000UL;       // 30s minimum gap between uploads
+const unsigned long TELEMETRY_RETRY_MS        = 60UL * 1000UL;       // Retry in 60s after failure (lets Render finish waking)
+const unsigned long TELEMETRY_SLOW_RETRY_MS   = 5UL * 60UL * 1000UL; // Back off to 5m after repeated failures
+const unsigned long TELEMETRY_BOOT_DELAY_MS   = 15UL * 1000UL;       // Let NTP/game settle after boot
+const uint8_t TELEMETRY_MAX_FAST_RETRIES      = 5;
 unsigned long lastTelemetryAttemptMs = 0;
 unsigned long telemetryWaitMs = 0;
 unsigned long lastTelemetryOkMs = 0;
 bool telemetryBooted = false;
+bool telemetryHasSentInitial = false;
+int lastSentWinRate = -1;
+int lastSentWr1B = -1;
+int lastSentWr2B = -1;
+int lastSentWr3B = -1;
 uint8_t telemetryFailCount = 0;
 int lastTelemetryHttpCode = 0;
 String lastTelemetryStatus = "pending";
@@ -779,20 +784,32 @@ void handleSaveBirthdays() {
 
 void handleTelemetryStatus() {
   unsigned long nowMs = millis();
-  long nextInSec = 0;
+  long cooldownLeftSec = 0;
   if (telemetryBooted) {
     unsigned long elapsed = nowMs - lastTelemetryAttemptMs;
-    nextInSec = (elapsed < telemetryWaitMs) ? (long)((telemetryWaitMs - elapsed) / 1000UL) : 0L;
+    cooldownLeftSec = (elapsed < telemetryWaitMs) ? (long)((telemetryWaitMs - elapsed) / 1000UL) : 0L;
   }
   long lastOkAgoSec = (lastTelemetryOkMs > 0) ? (long)((nowMs - lastTelemetryOkMs) / 1000UL) : -1L;
 
+  int wrAll = 0, wr1 = 0, wr2 = 0, wr3 = 0;
+  ballGame.getWinRates(wrAll, wr1, wr2, wr3);
+  bool pendingChange = !telemetryHasSentInitial ||
+                       (wrAll != lastSentWinRate) ||
+                       (wr1 != lastSentWr1B) ||
+                       (wr2 != lastSentWr2B) ||
+                       (wr3 != lastSentWr3B);
+
   String json;
-  json.reserve(256);
+  json.reserve(320);
   json += "{\"endpoint\":\"" + jsonEscapeStr(String(telemetryEndpoint)) + "\"";
+  json += ",\"mode\":\"winrate-change-30s\"";
   json += ",\"lastHttpCode\":" + String(lastTelemetryHttpCode);
   json += ",\"lastStatus\":\"" + jsonEscapeStr(lastTelemetryStatus) + "\"";
   json += ",\"failCount\":" + String(telemetryFailCount);
-  json += ",\"nextInSec\":" + String(nextInSec);
+  json += ",\"cooldownLeftSec\":" + String(cooldownLeftSec);
+  json += ",\"pendingChange\":" + String(pendingChange ? "true" : "false");
+  json += ",\"lastSentWR\":[" + String(lastSentWinRate) + "," + String(lastSentWr1B) + "," + String(lastSentWr2B) + "," + String(lastSentWr3B) + "]";
+  json += ",\"currWR\":[" + String(wrAll) + "," + String(wr1) + "," + String(wr2) + "," + String(wr3) + "]";
   json += ",\"lastOkAgoSec\":" + String(lastOkAgoSec);
   json += ",\"freeHeap\":" + String(ESP.getFreeHeap());
   json += ",\"maxBlock\":" + String(ESP.getMaxAllocHeap());
@@ -1142,10 +1159,22 @@ void maybePostGameSnapshot() {
     return;
   }
 
+  // Event-driven trigger: upload initial baseline once, then only when any win rate changes
+  int wrAll = 0, wr1 = 0, wr2 = 0, wr3 = 0;
+  ballGame.getWinRates(wrAll, wr1, wr2, wr3);
+  bool winRateChanged = !telemetryHasSentInitial ||
+                        (wrAll != lastSentWinRate) ||
+                        (wr1   != lastSentWr1B)    ||
+                        (wr2   != lastSentWr2B)    ||
+                        (wr3   != lastSentWr3B);
+  if (!winRateChanged) {
+    return;
+  }
+
   String url = String(telemetryEndpoint);
   bool isHttps = url.startsWith("https://");
 
-  // Guard ESP32-C3 heap before opening a TLS handshake (retry soon instead of waiting 15m)
+  // Guard ESP32-C3 heap before opening a TLS handshake
   uint32_t freeHeap = ESP.getFreeHeap();
   uint32_t maxBlock = ESP.getMaxAllocHeap();
   if (isHttps && (freeHeap < 45000 || maxBlock < 20000)) {
@@ -1217,12 +1246,18 @@ void maybePostGameSnapshot() {
   lastTelemetryAttemptMs = millis();
 
   if (began && httpCode >= 200 && httpCode < 300) {
+    telemetryHasSentInitial = true;
+    lastSentWinRate = wrAll;
+    lastSentWr1B = wr1;
+    lastSentWr2B = wr2;
+    lastSentWr3B = wr3;
     telemetryFailCount = 0;
     lastTelemetryOkMs = lastTelemetryAttemptMs;
-    telemetryWaitMs = TELEMETRY_INTERVAL_MS; // Full 15m wait ONLY after HTTP 2xx success
+    telemetryWaitMs = TELEMETRY_MIN_INTERVAL_MS; // 30s minimum cooldown after HTTP 2xx
     lastTelemetryStatus = "ok";
-    Serial.printf("[TELEM] PUT OK -> HTTP %d (%u B), next in %lum\n",
-                  httpCode, (unsigned)body.length(), TELEMETRY_INTERVAL_MS / 60000UL);
+    Serial.printf("[TELEM] PUT OK -> HTTP %d (%u B, WR=%d/%d/%d/%d%%), cooldown %lus\n",
+                  httpCode, (unsigned)body.length(), wrAll, wr1, wr2, wr3,
+                  TELEMETRY_MIN_INTERVAL_MS / 1000UL);
   } else {
     telemetryFailCount++;
     telemetryWaitMs = (telemetryFailCount <= TELEMETRY_MAX_FAST_RETRIES)
