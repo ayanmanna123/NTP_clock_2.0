@@ -560,7 +560,7 @@ export default function App() {
       setLastError(
         err.name === "AbortError"
           ? "Timed out after 2.8s. Verify the IP shown on the LED matrix and same Wi-Fi network."
-          : "Request blocked or unreachable. Ensure your ESP32 is online and this page is loaded via http:// (not https://)."
+          : `Request blocked or unreachable (${err.message || "network error"}). Ensure your ESP32 is online and Insecure content is allowed for this site.`
       )
     } finally {
       setConnecting(false)
