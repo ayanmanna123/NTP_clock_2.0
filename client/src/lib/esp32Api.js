@@ -263,14 +263,33 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 2800) {
   }
 }
 
+function isPrivateLanHost(baseUrl) {
+  try {
+    const u = new URL(baseUrl);
+    if (u.protocol !== "http:") return false;
+    const h = u.hostname;
+    if (h.endsWith(".local")) return true;
+    if (/^192\.168\.\d+\.\d+$/.test(h)) return true;
+    if (/^10\.\d+\.\d+\.\d+$/.test(h)) return true;
+    if (/^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(h)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 async function loggedEspFetch(base, path, options = {}, timeoutMs = 2800) {
   const method = (options.method || "GET").toUpperCase();
   const startedAt = new Date();
   const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
   const fullUrl = `${base}${path}`;
+  // Tell Chrome's Local Network Access that private LAN HTTP requests are intentional
+  const fetchOptions = isPrivateLanHost(base)
+    ? { ...options, targetAddressSpace: "local" }
+    : options;
 
   try {
-    const res = await fetchWithTimeout(fullUrl, options, timeoutMs);
+    const res = await fetchWithTimeout(fullUrl, fetchOptions, timeoutMs);
     const durationMs = Math.max(
       0,
       Math.round((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0)
