@@ -3,6 +3,7 @@
 
 #include <Arduino.h>
 #include <math.h>
+#include <stddef.h>
 #include <string.h>
 #include "score_display.h"
 #if defined(ESP32)
@@ -105,7 +106,8 @@
 #define RL_SAVE_FILE        "/rlgame.bin"
 #define RL_SAVE_TMP_FILE    "/rlgame.tmp"
 #define RL_SAVE_MAGIC       0x524C4731UL // "RLG1"
-#define RL_SAVE_VERSION     11
+#define RL_SAVE_VERSION     12
+#define RL_SAVE_VERSION_V11 11
 #define RL_SAVE_INTERVAL_MS 90000UL      // Wear-safe 90s flash save interval on SPIFFS
 
 // Checksummed snapshot persisted in ESP32 NVS flash across power cuts
@@ -175,8 +177,82 @@ struct RLSaveData {
   int32_t  speedFastDecisions;
   float    speedFastEpsilon;
   float    speedFastAvgReward;
+  uint32_t ballEp[GAME_MAX_BALLS];        // Episodes played per 1/2/3 ball mode
+  uint32_t ballWins[GAME_MAX_BALLS];      // Wins per 1/2/3 ball mode
+  float    metaBallShare[GAME_MAX_BALLS]; // EMA ball-mode rotation share (1/2/3 balls)
   uint32_t checksum;
 };
+
+// Legacy V11 snapshot layout (for seamless V11 -> V12 migration without losing trained AI)
+struct RLSaveDataV11 {
+  uint32_t magic;
+  uint16_t version;
+  uint16_t qCount;
+
+  uint8_t  gameModeOn;
+  uint8_t  aiMode;
+  uint8_t  activeBalls;
+  uint8_t  consecutiveWins;
+  int32_t  level;
+  int32_t  targetCatches;
+  int32_t  highScore;
+  float    levelSpeed;
+
+  uint8_t  paddleWidth;
+  uint8_t  reboundBlendPct;
+  uint8_t  steeringAuthPct;
+  uint8_t  decisionMs;
+  float    gravity;
+  float    paddleMoveSpeed;
+  float    alpha;
+  float    gamma;
+  float    minEpsilon;
+  float    decayFactor;
+  float    initVelX;
+  float    maxVelX;
+  float    initVelY;
+  float    minBounceVelY;
+  float    maxBounceVelY;
+  float    wallDamping;
+  float    randomVariation;
+  float    speedScalePerHit;
+
+  uint32_t stagePlaySec;
+  uint32_t stageEpisodes;
+  float    maxAchievedSpeed;
+  float    best3BallSpeed;
+  float    bestFitness;
+
+  int32_t  episodes;
+  int32_t  wins;
+  int32_t  totalCatches;
+  float    epsilon;
+  float    avgReward;
+  float    lastEpReward;
+
+  float    nnWeights[NN_TOTAL_WEIGHTS];
+  int32_t  nnTrainSteps;
+  float    metaQTable[META_TOTAL_Q];
+  uint8_t  metaVisits[META_TOTAL_Q];
+  int32_t  metaDecisions;
+  float    metaEpsilon;
+  float    metaAvgReward;
+  float    trayGear;
+  float    speedQTable[SPEED_TOTAL_Q];
+  uint8_t  speedVisits[SPEED_TOTAL_Q];
+  int32_t  speedDecisions;
+  float    speedEpsilon;
+  float    speedAvgReward;
+  float    speedFastQTable[SPEED_FAST_TOTAL_Q];
+  uint8_t  speedFastVisits[SPEED_FAST_TOTAL_Q];
+  int32_t  speedFastDecisions;
+  float    speedFastEpsilon;
+  float    speedFastAvgReward;
+  uint32_t checksum;
+};
+
+static_assert(offsetof(RLSaveData, ballEp) == sizeof(RLSaveDataV11) - sizeof(uint32_t),
+              "RLSaveData V12 prefix must match V11 layout");
 
 inline uint32_t rlComputeChecksum(const uint8_t *data, size_t len) {
   uint32_t h = 2166136261UL; // FNV-1a 32-bit
@@ -2091,6 +2167,11 @@ public:
     out.speedFastDecisions = speedAgent.fastDecisions;
     out.speedFastEpsilon   = speedAgent.fastEpsilon;
     out.speedFastAvgReward = speedAgent.fastAvgReward;
+    for (int i = 0; i < GAME_MAX_BALLS; i++) {
+      out.ballEp[i]        = ballEp[i];
+      out.ballWins[i]      = ballWins[i];
+      out.metaBallShare[i] = metaBallShare[i];
+    }
     out.checksum = rlComputeChecksum((const uint8_t *)&out, sizeof(RLSaveData) - sizeof(uint32_t));
   }
 
@@ -2187,6 +2268,13 @@ public:
                                  ? in.speedFastEpsilon : 0.85f;
     speedAgent.fastAvgReward = isfinite(in.speedFastAvgReward) ? in.speedFastAvgReward : 0.0f;
     speedAgent.resetFastEpisode();
+    for (int i = 0; i < GAME_MAX_BALLS; i++) {
+      ballEp[i]        = in.ballEp[i];
+      ballWins[i]      = (in.ballWins[i] <= in.ballEp[i]) ? in.ballWins[i] : in.ballEp[i];
+      metaBallShare[i] = (isfinite(in.metaBallShare[i]) && in.metaBallShare[i] >= 0.0f && in.metaBallShare[i] <= 1.0f)
+                           ? in.metaBallShare[i]
+                           : ((i == 0) ? 0.34f : 0.33f);
+    }
     speedWindowCount        = 0;
     speedWindowWins         = 0;
     speedWindowRatioSum     = 0.0f;
@@ -2232,28 +2320,73 @@ public:
       Serial.println("[RL] Failed to open save file for reading.");
       return false;
     }
-    if (f.size() != sizeof(RLSaveData)) {
-      Serial.print("[RL] Save size mismatch: got ");
-      Serial.print((int)f.size());
-      Serial.print(", expected ");
-      Serial.println((int)sizeof(RLSaveData));
+    size_t fsize = f.size();
+    if (fsize == sizeof(RLSaveData)) {
+      RLSaveData *snap = (RLSaveData *)malloc(sizeof(RLSaveData));
+      if (!snap) {
+        Serial.println("[RL] malloc FAILED during loadFromFlash!");
+        f.close();
+        return false;
+      }
+      size_t readLen = f.read((uint8_t *)snap, sizeof(RLSaveData));
       f.close();
-      return false;
+      bool ok = (readLen == sizeof(RLSaveData)) ? importSaveData(*snap) : false;
+      free(snap);
+      if (!ok) {
+        Serial.println("[RL] Save checksum/version invalid; ignoring old save.");
+      }
+      return ok;
     }
-    RLSaveData *snap = (RLSaveData *)malloc(sizeof(RLSaveData));
-    if (!snap) {
-      Serial.println("[RL] malloc FAILED during loadFromFlash!");
+
+    // Seamless migration from legacy V11 saves (preserves all trained AI state!)
+    if (fsize == sizeof(RLSaveDataV11)) {
+      RLSaveDataV11 *oldSnap = (RLSaveDataV11 *)malloc(sizeof(RLSaveDataV11));
+      if (!oldSnap) {
+        Serial.println("[RL] malloc FAILED during V11 migration!");
+        f.close();
+        return false;
+      }
+      size_t readLen = f.read((uint8_t *)oldSnap, sizeof(RLSaveDataV11));
       f.close();
-      return false;
+      uint32_t expectedOld = rlComputeChecksum((const uint8_t *)oldSnap, sizeof(RLSaveDataV11) - sizeof(uint32_t));
+      bool oldValid = (readLen == sizeof(RLSaveDataV11)) &&
+                      (oldSnap->magic == RL_SAVE_MAGIC) &&
+                      (oldSnap->version == RL_SAVE_VERSION_V11) &&
+                      (oldSnap->qCount == NN_TOTAL_WEIGHTS) &&
+                      (oldSnap->checksum == expectedOld);
+      bool ok = false;
+      if (oldValid) {
+        RLSaveData *snap = (RLSaveData *)calloc(1, sizeof(RLSaveData));
+        if (snap) {
+          memcpy(snap, oldSnap, sizeof(RLSaveDataV11) - sizeof(uint32_t));
+          snap->version = RL_SAVE_VERSION;
+          snap->metaBallShare[0] = 0.34f;
+          snap->metaBallShare[1] = 0.33f;
+          snap->metaBallShare[2] = 0.33f;
+          snap->checksum = rlComputeChecksum((const uint8_t *)snap, sizeof(RLSaveData) - sizeof(uint32_t));
+          ok = importSaveData(*snap);
+          free(snap);
+        }
+      }
+      free(oldSnap);
+      if (ok) {
+        Serial.println("[RL] Migrated SPIFFS save V11 -> V12 (brain preserved; per-ball WR now persisted).");
+        saveToFlash(savedGameModeOn);
+      } else {
+        Serial.println("[RL] Legacy V11 save checksum/version invalid; ignoring old save.");
+      }
+      return ok;
     }
-    size_t readLen = f.read((uint8_t *)snap, sizeof(RLSaveData));
+
+    Serial.print("[RL] Save size mismatch: got ");
+    Serial.print((int)fsize);
+    Serial.print(", expected ");
+    Serial.print((int)sizeof(RLSaveData));
+    Serial.print(" (or V11 ");
+    Serial.print((int)sizeof(RLSaveDataV11));
+    Serial.println(")");
     f.close();
-    bool ok = (readLen == sizeof(RLSaveData)) ? importSaveData(*snap) : false;
-    free(snap);
-    if (!ok) {
-      Serial.println("[RL] Save checksum/version invalid; ignoring old save.");
-    }
-    return ok;
+    return false;
 #else
     return false;
 #endif
@@ -2500,6 +2633,10 @@ public:
   void resetAIBrain() {
     rlAgent.resetBrain();
     resetCurriculum();
+    highScore = 0;
+    highScoreDirty = true; // Persist reset to EEPROM so reboot won't restore old high score
+    lastScore = 0;
+    scoreTracker.resetAll();
     aiMode = AI_RL;
     autoPlay = true;
     restoredFromFlash = false;

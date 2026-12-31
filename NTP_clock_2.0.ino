@@ -14,9 +14,6 @@
 #include <time.h>
 #include <esp_sleep.h>
 #include "driver/gpio.h"
-#include "sys_monitor.h"
-
-SystemMonitor sysMonitor;
 
 // FPSTR macro for ESP32
 #ifndef FPSTR
@@ -213,14 +210,10 @@ void showGameClockPanels(); // forward declaration
 
 void smartDelay(unsigned long ms) {
   unsigned long start = millis();
-  sysMonitor.beginIdle();
   while (millis() - start < ms) {
-    sysMonitor.endIdle();
     server.handleClient();
-    sysMonitor.beginIdle();
     yield();
   }
-  sysMonitor.endIdle();
 }
 
 
@@ -240,7 +233,6 @@ void handleRoot() {
   unsigned long secs = (uptimeMillis / 1000) % 60;
   String uptimeStr = String(days) + "d " + String(hours) + "h " + String(mins) + "m " + String(secs) + "s";
   String json = "{\"ok\":true,\"device\":\"ESP32-C3 NTP Clock\",\"ip\":\"" + WiFi.localIP().toString() + "\",\"uptime\":\"" + uptimeStr + "\"}";
-  sysMonitor.addLanTx(json.length());
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", json);
@@ -374,7 +366,6 @@ void handleUpdate() {
     json += ",\"deepSleepStart\":" + String(deepSleepStart);
     json += ",\"deepSleepEnd\":" + String(deepSleepEnd);
     json += "}";
-    sysMonitor.addLanTx(json.length());
     server.sendHeader("Access-Control-Allow-Origin", "*");
     server.sendHeader("Cache-Control", "no-store");
     server.send(200, "application/json", json);
@@ -421,7 +412,6 @@ void handleStopwatchStatus() {
   json += "\"show\":" + String(showStopwatch ? "true" : "false");
   json += "}";
   
-  sysMonitor.addLanTx(json.length());
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.send(200, "application/json", json);
 }
@@ -485,7 +475,6 @@ void handleBuckets() {
   json += "\"rightCol\":" + String(waterBuckets[BUCKET_RIGHT].lastDropX);
   json += "}";
 
-  sysMonitor.addLanTx(json.length());
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.send(200, "application/json", json);
 }
@@ -560,14 +549,12 @@ void handleGame() {
   }
 
   String gj = ballGame.getStatusJson(showBuckets);
-  sysMonitor.addLanTx(gj.length());
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.send(200, "application/json", gj);
 }
 
 void handleGameStatus() {
   String gj = ballGame.getStatusJson(showBuckets);
-  sysMonitor.addLanTx(gj.length());
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.send(200, "application/json", gj);
 }
@@ -582,21 +569,8 @@ void handleGameConfig() {
     ballGame.applyTuning(g, s, p);
   }
   String gj = ballGame.getStatusJson(showBuckets);
-  sysMonitor.addLanTx(gj.length());
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.send(200, "application/json", gj);
-}
-
-void handleSysStatus() {
-  const char *modeLabel = "CLOCK";
-  if (!displayPower || displayNightOff) modeLabel = "OFF";
-  else if (showStopwatch) modeLabel = "STOPWATCH";
-  else if (gameModeEnabled) modeLabel = "GAME";
-  else if (showBuckets) modeLabel = "BUCKETS";
-  String sj = sysMonitor.getStatusJson(modeLabel);
-  sysMonitor.addLanTx(sj.length());
-  server.sendHeader("Access-Control-Allow-Origin", "*");
-  server.send(200, "application/json", sj);
 }
 
 void handleSettings() {
@@ -620,7 +594,6 @@ void handleSettings() {
   json += ",\"deepSleepStart\":" + String(deepSleepStart);
   json += ",\"deepSleepEnd\":" + String(deepSleepEnd);
   json += "}";
-  sysMonitor.addLanTx(json.length());
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", json);
@@ -738,7 +711,6 @@ void handleGetEvents() {
   json += ",\"birthdays\":" + birthdaysJson;
   json += "}";
 
-  sysMonitor.addLanTx(json.length());
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", json);
@@ -815,7 +787,6 @@ void handleTelemetryStatus() {
   json += ",\"maxBlock\":" + String(ESP.getMaxAllocHeap());
   json += "}";
 
-  sysMonitor.addLanTx(json.length());
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", json);
@@ -1108,7 +1079,6 @@ void setup() {
   server.on("/game", handleGame);
   server.on("/game/status", handleGameStatus);
   server.on("/game/config", handleGameConfig);
-  server.on("/sys/status", handleSysStatus);
   server.on("/telemetry/status", handleTelemetryStatus);
   server.on("/settings", handleSettings);
   server.on("/events", HTTP_GET, handleGetEvents);
@@ -1241,7 +1211,6 @@ void maybePostGameSnapshot() {
     plainClient.stop();
   }
 
-  sysMonitor.addInetTx(body.length());
   lastTelemetryHttpCode = httpCode;
   lastTelemetryAttemptMs = millis();
 
@@ -1272,10 +1241,6 @@ void maybePostGameSnapshot() {
 }
 
 void loop() {
-  struct LoopMonitorGuard {
-    LoopMonitorGuard()  { sysMonitor.beginLoop(); }
-    ~LoopMonitorGuard() { sysMonitor.endLoop(); }
-  } _sysGuard;
   server.handleClient();
 
   // Non-blocking WiFi reconnect check
@@ -1317,6 +1282,7 @@ void loop() {
     }
 
     updateBrightness();
+    checkNightDeepSleep(); // Trigger scheduled deep sleep even while Game Mode is active
 
     static bool wasDisplayOffInGame = false;
     if (displayPower && !displayNightOff) {
@@ -1720,9 +1686,7 @@ void showAnimClock() {
     unsigned long nextPhaseUs = micros() + 1250UL;
     int pwmPhase = 1;
 
-    sysMonitor.beginIdle();
     while (millis() - frameStartMs < 30UL) {
-      sysMonitor.endIdle();
       server.handleClient();
 
       unsigned long nowMs = millis();
@@ -1738,10 +1702,8 @@ void showAnimClock() {
         pwmPhase = (pwmPhase + 1) & 3;
         nextPhaseUs = nowUs + 1250UL;
       }
-      sysMonitor.beginIdle();
       yield();
     }
-    sysMonitor.endIdle();
   } else {
     refreshAll();
     smartDelay(30);
@@ -1904,7 +1866,6 @@ void getTime() {
   // Use HEAD request to retrieve headers only (avoids downloading the entire homepage body)
   const char *headReq = "HEAD / HTTP/1.1\r\nHost: www.google.com\r\nConnection: close\r\n\r\n";
   client.print(headReq);
-  sysMonitor.addInetTx(strlen(headReq));
   unsigned long timeout = millis();
   while (!client.available() && (millis() - timeout < 3000)) {
     delay(50);
@@ -1912,7 +1873,6 @@ void getTime() {
 
   while (client.connected() && client.available()) {
     String line = client.readStringUntil('\n');
-    sysMonitor.addInetRx(line.length() + 1);
     line.trim();
     if (line.length() == 0) break; // End of HTTP headers
     
@@ -2070,7 +2030,6 @@ void getTemperature() {
   String httpReq = String("GET ") + request + " HTTP/1.1\r\nHost: " + serverHost +
                    "\r\nConnection: close\r\n\r\n";
   client.print(httpReq);
-  sysMonitor.addInetTx(httpReq.length());
 
   unsigned long timeout = millis();
   while (!client.available() && (millis() - timeout < 3000)) {
@@ -2082,7 +2041,6 @@ void getTemperature() {
   while (client.available()) {
     response += client.readString();
   }
-  sysMonitor.addInetRx(response.length());
   client.stop();
 
   // Extract temperature
@@ -2257,6 +2215,15 @@ void updateBrightness() {
 
 void enterDeepSleep(unsigned long sleepSeconds) {
   if (sleepSeconds == 0) sleepSeconds = 3600; // Default 1 hour if 0
+
+  // Persist latest high score & full RL state (including 1B/2B/3B win rates) before sleeping
+  if (ballGame.consumeHighScoreDirty()) {
+    uint16_t hs = (uint16_t)ballGame.getHighScore();
+    EEPROM.put(ADDR_GAME_HIGHSCORE, hs);
+    EEPROM.commit();
+  }
+  ballGame.saveToFlash(gameModeEnabled);
+
   Serial.print("Entering ESP32 Deep Sleep for ");
   Serial.print(sleepSeconds);
   Serial.println(" seconds...");
@@ -2290,7 +2257,7 @@ void enterDeepSleep(unsigned long sleepSeconds) {
 }
 
 void checkNightDeepSleep() {
-  if (!enableDeepSleep || !timeSynced || !displayPower || showStopwatch || gameModeEnabled) {
+  if (!enableDeepSleep || !timeSynced || !displayPower || showStopwatch) {
     return;
   }
 
@@ -2402,7 +2369,6 @@ void getAQI() {
   String httpReq = String("GET ") + request + " HTTP/1.1\r\nHost: " + serverHost +
                    "\r\nConnection: close\r\n\r\n";
   client.print(httpReq);
-  sysMonitor.addInetTx(httpReq.length());
 
   unsigned long timeout = millis();
   while (!client.available() && (millis() - timeout < 3000)) {
@@ -2414,7 +2380,6 @@ void getAQI() {
   while (client.available()) {
     response += client.readString();
   }
-  sysMonitor.addInetRx(response.length());
   client.stop();
 
   int aqiIndex = response.indexOf("\"aqi\":");

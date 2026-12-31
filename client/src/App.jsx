@@ -58,7 +58,6 @@ export default function App() {
   const [settings, setSettings] = useState(DEFAULT_DISPLAY_SETTINGS)
   const [settingsSynced, setSettingsSynced] = useState(false)
 
-  const [sysStatus, setSysStatus] = useState(null)
   const [telemetryStatus, setTelemetryStatus] = useState(null)
   const [apiLogs, setApiLogs] = useState([])
   const [gameStatus, setGameStatus] = useState(null)
@@ -163,9 +162,7 @@ export default function App() {
   const syncFromDevice = useCallback(async () => {
     if (!isConnected) return
     try {
-      const sys = await client.getSysStatus()
-      setSysStatus(sys)
-      const gm = await client.getGameStatus().catch(() => null)
+      const gm = await client.getGameStatus()
       if (gm) setGameStatus(gm)
       const sw = await client.getStopwatchStatus().catch(() => null)
       if (sw) {
@@ -183,7 +180,6 @@ export default function App() {
       } else if (gm) {
         setSettings((prev) => ({
           ...prev,
-          displayPower: sys?.mode !== "OFF",
           showBuckets: Boolean(gm.buckets),
         }))
         setSettingsSynced(false)
@@ -414,7 +410,6 @@ export default function App() {
 
   // Single sequential ESP32 scheduler (strictly 1 HTTP request in flight at a time — no bursts)
   //   /game/status      -> 750ms when Game Mode is ON, 2.5s when OFF
-  //   /sys/status       -> 3s
   //   /stopwatch/status -> 1.5s when running, 5s when idle
   //   /settings         -> 15s (also updated immediately on Save)
   //   /telemetry/status -> 15s
@@ -426,7 +421,6 @@ export default function App() {
     const now = Date.now()
     const due = {
       game: now + 750,
-      sys: now + 3000,
       sw: now + 3500,
       settings: now + 15000,
       telem: now + 15000,
@@ -434,7 +428,7 @@ export default function App() {
 
     const scheduleNext = () => {
       if (cancelled) return
-      const nextDue = Math.min(due.game, due.sys, due.sw, due.settings, due.telem)
+      const nextDue = Math.min(due.game, due.sw, due.settings, due.telem)
       const waitMs = Math.max(120, nextDue - Date.now())
       timerId = setTimeout(runTick, waitMs)
     }
@@ -450,7 +444,6 @@ export default function App() {
       // Pick the single most overdue endpoint
       const tasks = [
         { key: "game", at: due.game },
-        { key: "sys", at: due.sys },
         { key: "sw", at: due.sw },
         { key: "settings", at: due.settings },
         { key: "telem", at: due.telem },
@@ -465,15 +458,11 @@ export default function App() {
       try {
         if (picked.key === "game") {
           const gm = await client.getGameStatus()
-          if (!cancelled && gm) setGameStatus(gm)
-          due.game = Date.now() + (gm?.enabled ? 750 : 2500)
-        } else if (picked.key === "sys") {
-          const sys = await client.getSysStatus()
-          if (!cancelled && sys) {
-            setSysStatus(sys)
+          if (!cancelled && gm) {
+            setGameStatus(gm)
             setLastError("")
           }
-          due.sys = Date.now() + 3000
+          due.game = Date.now() + (gm?.enabled ? 750 : 2500)
         } else if (picked.key === "sw") {
           const sw = await client.getStopwatchStatus()
           if (!cancelled && sw) {
@@ -496,9 +485,9 @@ export default function App() {
           due.telem = Date.now() + 15000
         }
       } catch (err) {
-        const retryMs = picked.key === "game" ? 2500 : picked.key === "sys" ? 4000 : 15000
+        const retryMs = picked.key === "game" ? 2500 : 15000
         due[picked.key] = Date.now() + retryMs
-        if (!cancelled && picked.key === "sys") {
+        if (!cancelled && picked.key === "game") {
           setLastError(
             err.message || "Connection dropped. Check that your ESP32 is powered and reachable."
           )
@@ -523,9 +512,7 @@ export default function App() {
     setLastError("")
     const targetClient = createEspClient(nextUrl)
     try {
-      const sys = await targetClient.getSysStatus()
-      setSysStatus(sys)
-      const gm = await targetClient.getGameStatus().catch(() => null)
+      const gm = await targetClient.getGameStatus()
       if (gm) setGameStatus(gm)
       const sw = await targetClient.getStopwatchStatus().catch(() => null)
       const st = await targetClient.getSettings().catch(() => null)
@@ -539,7 +526,7 @@ export default function App() {
         setSettingsSynced(false)
         setSettings((prev) => ({
           ...prev,
-          displayPower: sys?.mode !== "OFF",
+          displayPower: true,
           showBuckets: Boolean(gm?.buckets),
         }))
       }
@@ -569,7 +556,6 @@ export default function App() {
 
   const handleDisconnect = () => {
     setIsConnected(false)
-    setSysStatus(null)
     setTelemetryStatus(null)
     setGameStatus(null)
     setEventsData(null)
@@ -587,10 +573,7 @@ export default function App() {
     const tc = createEspClient(saved)
     ;(async () => {
       try {
-        const sys = await tc.getSysStatus()
-        if (cancelled) return
-        setSysStatus(sys)
-        const gm = await tc.getGameStatus().catch(() => null)
+        const gm = await tc.getGameStatus()
         if (cancelled) return
         if (gm) setGameStatus(gm)
         const sw = await tc.getStopwatchStatus().catch(() => null)
@@ -609,7 +592,7 @@ export default function App() {
           setSettingsSynced(false)
           setSettings((prev) => ({
             ...prev,
-            displayPower: sys?.mode !== "OFF",
+            displayPower: true,
             showBuckets: Boolean(gm?.buckets),
           }))
         }
@@ -935,8 +918,16 @@ export default function App() {
           <HeroMosaic
             isConnected={isConnected}
             statusLabel={
-              isConnected && sysStatus
-                ? `${sysStatus.mode || "LIVE"} • ${sysStatus.wifiPct ?? "--"}%`
+              isConnected
+                ? !settings.displayPower
+                  ? "OFF"
+                  : stopwatch.show
+                    ? "STOPWATCH"
+                    : gameStatus?.enabled
+                      ? "GAME"
+                      : settings.showBuckets
+                        ? "BUCKETS"
+                        : "CLOCK"
                 : ""
             }
           />
@@ -984,7 +975,17 @@ export default function App() {
             onSaveBirthdaysCsv={handleSaveBirthdaysCsv}
             onRefreshEvents={handleRefreshEvents}
             onToast={flashToast}
-            sysStatus={sysStatus}
+            deviceMode={
+              !settings.displayPower
+                ? "OFF"
+                : stopwatch.show
+                  ? "STOPWATCH"
+                  : gameStatus?.enabled
+                    ? "GAME"
+                    : settings.showBuckets
+                      ? "BUCKETS"
+                      : "CLOCK"
+            }
             autoPoll={autoPoll}
             onAutoPollChange={setAutoPoll}
             onOpenConnect={() => setConnectOpen(true)}

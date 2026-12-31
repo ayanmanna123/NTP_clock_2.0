@@ -1,11 +1,7 @@
 import {
-  Activity,
   CalendarDays,
-  CloudSun,
-  Cpu,
   Droplets,
   Gamepad2,
-  HardDrive,
   Moon,
   Pause,
   Play,
@@ -29,7 +25,6 @@ import { Input } from "@/components/ui/input"
 import { Separator } from "@/components/ui/separator"
 import { GameMonitor } from "@/components/GameMonitor"
 import { HolidaysManager } from "@/components/HolidaysManager"
-import { formatBytes } from "@/lib/esp32Api"
 
 function formatStopwatch(ms) {
   const totalSec = Math.floor(ms / 1000)
@@ -37,18 +32,6 @@ function formatStopwatch(ms) {
   const secs = String(totalSec % 60).padStart(2, "0")
   const hundredths = String(Math.floor((ms % 1000) / 10)).padStart(2, "0")
   return `${mins}:${secs}.${hundredths}`
-}
-
-function MeterBar({ value, color = "bg-[#C4F041]" }) {
-  const pct = Math.max(0, Math.min(100, Number(value) || 0))
-  return (
-    <div className="h-2.5 w-full overflow-hidden rounded-full border border-black/10 bg-[#ECECE5]">
-      <div
-        className={`h-full rounded-full transition-all duration-500 ${color}`}
-        style={{ width: `${pct}%` }}
-      />
-    </div>
-  )
 }
 
 export function ControlStudio({
@@ -70,23 +53,13 @@ export function ControlStudio({
   onSaveBirthdaysCsv,
   onRefreshEvents,
   onToast,
-  sysStatus,
+  deviceMode,
   autoPoll,
   onAutoPollChange,
   onOpenConnect,
   onRefresh,
   actionToast,
 }) {
-  const hasSys = isConnected && Boolean(sysStatus)
-  const ramPct =
-    hasSys && sysStatus.ramTotal
-      ? Math.round((sysStatus.ramUsed * 100) / sysStatus.ramTotal)
-      : 0
-  const romPct =
-    hasSys && sysStatus.romMax
-      ? Math.round((sysStatus.romUsed * 100) / sysStatus.romMax)
-      : 0
-
   return (
     <div className="rounded-[2rem] border border-black/15 bg-[#EFEFEA] p-3 sm:p-5 loop-shadow-lg">
       {/* Top Studio Bar */}
@@ -105,7 +78,7 @@ export function ControlStudio({
             {isConnected ? espUrl : "No device connected"}
           </span>
           <Badge variant="outline" className="font-mono text-[10px]">
-            MODE: {hasSys ? sysStatus.mode || "--" : "--"}
+            MODE: {isConnected ? deviceMode || "--" : "--"}
           </Badge>
         </div>
 
@@ -155,9 +128,6 @@ export function ControlStudio({
             </TabsTrigger>
             <TabsTrigger value="holidays">
               <CalendarDays className="size-3.5" /> Holidays &amp; Birthdays
-            </TabsTrigger>
-            <TabsTrigger value="telemetry">
-              <Activity className="size-3.5" /> System Telemetry
             </TabsTrigger>
           </TabsList>
           {!isConnected && (
@@ -554,155 +524,6 @@ export function ControlStudio({
             onOpenConnect={onOpenConnect}
             onToast={onToast}
           />
-        </TabsContent>
-
-        {/* TAB 5: Telemetry */}
-        <TabsContent value="telemetry" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Card>
-            <CardHeader className="pb-2">
-              <div className="flex items-center justify-between">
-                <CardTitle className="flex items-center gap-1.5 text-sm">
-                  <Cpu className="size-4 text-[#FF7A2F]" /> CPU
-                </CardTitle>
-                <Badge variant="orange">{hasSys ? `${sysStatus.cpuMhz} MHz` : "--"}</Badge>
-              </div>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-2.5">
-              <p className="font-mono text-3xl font-extrabold">
-                {hasSys ? `${Number(sysStatus.cpuPct).toFixed(1)}%` : "--"}
-              </p>
-              <MeterBar value={hasSys ? sysStatus.cpuPct : 0} color="bg-[#FF7A2F]" />
-              <div className="flex justify-between text-[11px] text-[#5C5C56]">
-                <span>Die Temp</span>
-                <span className="font-mono font-bold text-[#111111]">
-                  {hasSys ? `${Number(sysStatus.tempC).toFixed(1)} °C` : "--"}
-                </span>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="pb-2">
-              <div className="flex items-center justify-between">
-                <CardTitle className="flex items-center gap-1.5 text-sm">
-                  <Activity className="size-4 text-[#4F8CFF]" /> RAM Heap
-                </CardTitle>
-                <Badge variant="blue">{hasSys ? `${ramPct}%` : "--"}</Badge>
-              </div>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-2.5">
-              <p className="font-mono text-2xl font-extrabold">
-                {hasSys ? formatBytes(sysStatus.ramUsed) : "--"}
-              </p>
-              <MeterBar value={ramPct} color="bg-[#4F8CFF]" />
-              <div className="flex justify-between text-[11px] text-[#5C5C56]">
-                <span>Total {hasSys ? formatBytes(sysStatus.ramTotal) : "--"}</span>
-                <span className="font-mono font-bold text-[#111111]">
-                  Min {hasSys ? formatBytes(sysStatus.ramMinFree) : "--"}
-                </span>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="pb-2">
-              <div className="flex items-center justify-between">
-                <CardTitle className="flex items-center gap-1.5 text-sm">
-                  <HardDrive className="size-4 text-[#111111]" /> Flash ROM
-                </CardTitle>
-                <Badge variant="sage">{hasSys ? `${romPct}%` : "--"}</Badge>
-              </div>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-2.5">
-              <p className="font-mono text-2xl font-extrabold">
-                {hasSys ? formatBytes(sysStatus.romUsed) : "--"}
-              </p>
-              <MeterBar value={romPct} color="bg-[#9DB89A]" />
-              <div className="flex justify-between text-[11px] text-[#5C5C56]">
-                <span>Chip {hasSys ? formatBytes(sysStatus.flashTotal) : "--"}</span>
-                <span className="font-mono font-bold text-[#111111]">
-                  SPIFFS{" "}
-                  {hasSys
-                    ? sysStatus.spiffsTotal
-                      ? `${formatBytes(sysStatus.spiffsUsed)} / ${formatBytes(sysStatus.spiffsTotal)}`
-                      : "N/A"
-                    : "--"}
-                </span>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="pb-2">
-              <div className="flex items-center justify-between">
-                <CardTitle className="flex items-center gap-1.5 text-sm">
-                  <Wifi className="size-4 text-[#111111]" /> Wi-Fi Link
-                </CardTitle>
-                <Badge variant="lime">
-                  {hasSys ? (sysStatus.wifiOk ? `${sysStatus.wifiPct}%` : "OFF") : "--"}
-                </Badge>
-              </div>
-            </CardHeader>
-            <CardContent className="flex flex-col gap-2.5">
-              <p className="font-mono text-2xl font-extrabold">
-                {hasSys ? (sysStatus.wifiOk ? `${sysStatus.rssi} dBm` : "OFF") : "--"}
-              </p>
-              <MeterBar
-                value={hasSys && sysStatus.wifiOk ? sysStatus.wifiPct : 0}
-                color="bg-[#C4F041]"
-              />
-              <div className="flex justify-between text-[11px] text-[#5C5C56]">
-                <span>
-                  {hasSys ? `Ch ${sysStatus.ch} • ${sysStatus.ssid}` : "--"}
-                </span>
-                <span className="font-mono font-bold text-[#111111]">
-                  {hasSys ? `${formatBytes(sysStatus.netRate)}/s` : "--"}
-                </span>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card className="sm:col-span-2 lg:col-span-4 bg-[#111111] text-[#F5F5F0] border-white/10">
-            <CardContent className="flex flex-wrap items-center justify-between gap-4 py-4">
-              <div className="flex items-center gap-3">
-                <span className="flex size-10 items-center justify-center rounded-xl bg-[#C4F041] text-[#111111]">
-                  <CloudSun className="size-5" />
-                </span>
-                <div>
-                  <p className="text-xs font-bold">App-Layer Network Counters</p>
-                  <p className="font-mono text-[11px] text-white/60">
-                    IP {hasSys ? sysStatus.ip : "--"} • polled via /sys/status
-                  </p>
-                </div>
-              </div>
-              <div className="grid w-full grid-cols-2 gap-4 font-mono text-xs sm:flex sm:w-auto sm:flex-wrap sm:gap-6">
-                <div>
-                  <span className="block text-[10px] text-white/50">INET RX</span>
-                  <span className="font-bold text-[#C4F041]">
-                    {hasSys ? formatBytes(sysStatus.inetRx) : "--"}
-                  </span>
-                </div>
-                <div>
-                  <span className="block text-[10px] text-white/50">INET TX</span>
-                  <span className="font-bold text-[#4F8CFF]">
-                    {hasSys ? formatBytes(sysStatus.inetTx) : "--"}
-                  </span>
-                </div>
-                <div>
-                  <span className="block text-[10px] text-white/50">LAN WEB TX</span>
-                  <span className="font-bold text-[#FF7A2F]">
-                    {hasSys ? formatBytes(sysStatus.lanTx) : "--"}
-                  </span>
-                </div>
-                <div>
-                  <span className="block text-[10px] text-white/50">MAX HEAP BLK</span>
-                  <span className="font-bold text-white">
-                    {hasSys ? formatBytes(sysStatus.ramMaxBlk) : "--"}
-                  </span>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
         </TabsContent>
       </Tabs>
     </div>

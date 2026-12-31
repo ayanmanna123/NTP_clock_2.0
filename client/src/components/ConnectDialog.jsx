@@ -103,7 +103,7 @@ export function ConnectDialog({
               <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-[#111111]" />
               <div>
                 <p className="font-bold">Live link established</p>
-                <p className="font-mono text-[11px] text-[#111111]/75">{espUrl}/sys/status</p>
+                <p className="font-mono text-[11px] text-[#111111]/75">{espUrl}/game/status</p>
               </div>
             </div>
           )}

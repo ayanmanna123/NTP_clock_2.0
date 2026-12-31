@@ -335,7 +335,6 @@ export function ArchitectureSection() {
   ]
 
   const endpoints = [
-    { path: "/sys/status", method: "GET", desc: "CPU%, die temp, RAM heap, Flash, Wi-Fi RSSI & net bytes" },
     { path: "/telemetry/status", method: "GET", desc: "MongoDB PUT status, win-rate trigger, cooldown & heap" },
     { path: "/settings", method: "GET", desc: "Live EEPROM display toggles, brightness, custom text & sleep" },
     { path: "/events", method: "GET", desc: "Read synced holidays (/holidays.csv) & friends' birthdays" },
@@ -512,7 +511,7 @@ export function ClosingCta({ onOpenConnect, onJumpToStudio }) {
             </h2>
             <p className="mx-auto mt-4 max-w-lg text-sm sm:text-base text-white/70">
               Pair with your ESP32-C3 over local Wi-Fi in seconds. Manage clocks, weather,
-              physics droplets, AI Pong, and system telemetry from one clean interface.
+              physics droplets, and AI Pong from one clean interface.
             </p>
             <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
               <Button

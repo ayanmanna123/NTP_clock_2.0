@@ -366,7 +366,6 @@ export function createEspClient(baseUrl) {
 
   return {
     base,
-    getSysStatus: () => getJson("/sys/status"),
     getTelemetryStatus: () => getJson("/telemetry/status"),
     getSettings: () => getJson("/settings"),
     getEvents: () => getJson("/events"),
@@ -483,13 +482,3 @@ export const DEFAULT_DISPLAY_SETTINGS = {
   deepSleepStart: 3,
   deepSleepEnd: 7,
 };
-
-export function formatBytes(bytes) {
-  if (bytes === null || bytes === undefined || !Number.isFinite(Number(bytes))) {
-    return "--";
-  }
-  const b = Number(bytes);
-  if (b < 1024) return `${b} B`;
-  if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
-  return `${(b / (1024 * 1024)).toFixed(2)} MB`;
-}
