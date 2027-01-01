@@ -51,6 +51,7 @@ export default function App() {
   const [isConnected, setIsConnected] = useState(false)
   const [connecting, setConnecting] = useState(false)
   const [lastError, setLastError] = useState("")
+  
   const [autoPoll, setAutoPoll] = useState(true)
   const [actionToast, setActionToast] = useState("")
 
