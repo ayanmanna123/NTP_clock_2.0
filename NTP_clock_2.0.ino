@@ -613,7 +613,9 @@ static int syncedHolidayYear = 0;
 bool ensureSpiffsReady() {
   static bool mounted = false;
   if (mounted) return true;
-  if (!SPIFFS.begin(true)) {
+  // Never pass formatOnFail=true here: formatting flash inside an HTTP request blocks for seconds
+  // and stalls the clock. SPIFFS is already mounted (with formatOnFail=true) in setup().
+  if (!SPIFFS.begin(false)) {
     Serial.println("[CAL] SPIFFS mount failed!");
     return false;
   }
@@ -664,14 +666,31 @@ bool parseCsvEventLine(const String &rawLine, int &day, int &month, String &name
   return true;
 }
 
-String csvFileToJsonArray(const char *path, int *outYear) {
-  String arr = "[";
-  if (!ensureSpiffsReady() || !SPIFFS.exists(path)) return "[]";
+// Appends a JSON array of CSV events directly into `out` (avoids double-allocating Strings on ESP32-C3).
+// Returns true if the file existed and could be opened.
+bool appendCsvFileJsonArray(const char *path, String &out, int *outYear) {
+  out += "[";
+  if (!ensureSpiffsReady() || !SPIFFS.exists(path)) {
+    out += "]";
+    return false;
+  }
   File f = SPIFFS.open(path, "r");
-  if (!f) return "[]";
+  if (!f) {
+    out += "]";
+    return false;
+  }
+  f.setTimeout(50);
   bool first = true;
-  while (f.available()) {
+  int count = 0;
+  const int MAX_EVENTS = 250;
+  while (f.available() && count < MAX_EVENTS) {
+    if ((count & 15) == 15) yield();
+    if (ESP.getFreeHeap() < 20000) {
+      Serial.println("[CAL] Low heap while reading CSV; truncating JSON response.");
+      break;
+    }
     String line = f.readStringUntil('\n');
+    if (line.length() > 160) line = line.substring(0, 160);
     line.trim();
     if (outYear && line.startsWith("#YEAR=")) {
       *outYear = line.substring(6).toInt();
@@ -680,13 +699,20 @@ String csvFileToJsonArray(const char *path, int *outYear) {
     int d = 0, m = 0;
     String n;
     if (!parseCsvEventLine(line, d, m, n)) continue;
-    if (!first) arr += ",";
+    if (!first) out += ",";
     first = false;
-    arr += "{\"day\":" + String(d) + ",\"month\":" + String(m) + ",\"name\":\"" + jsonEscapeStr(n) + "\"}";
+    out += "{\"day\":";
+    out += d;
+    out += ",\"month\":";
+    out += m;
+    out += ",\"name\":\"";
+    out += jsonEscapeStr(n);
+    out += "\"}";
+    count++;
   }
   f.close();
-  arr += "]";
-  return arr;
+  out += "]";
+  return true;
 }
 
 void handleCorsOptions() {
@@ -697,19 +723,37 @@ void handleCorsOptions() {
 }
 
 void handleGetEvents() {
+  if (!ensureSpiffsReady()) {
+    server.sendHeader("Access-Control-Allow-Origin", "*");
+    server.sendHeader("Cache-Control", "no-store");
+    server.send(503, "application/json", "{\"ok\":false,\"error\":\"SPIFFS unavailable\"}");
+    return;
+  }
+  if (ESP.getFreeHeap() < 24000) {
+    server.sendHeader("Access-Control-Allow-Origin", "*");
+    server.sendHeader("Cache-Control", "no-store");
+    server.send(503, "application/json", "{\"ok\":false,\"error\":\"Low heap\"}");
+    return;
+  }
+
   seedDefaultBirthdaysIfMissing();
   int yr = 0;
-  String holidaysJson = csvFileToJsonArray(HOLIDAYS_FILE, &yr);
-  if (yr > 0) syncedHolidayYear = yr;
-  String birthdaysJson = csvFileToJsonArray(BIRTHDAYS_FILE, nullptr);
 
   String json;
-  json.reserve(holidaysJson.length() + birthdaysJson.length() + 96);
-  json += "{\"year\":" + String(yr);
-  json += ",\"hasSyncedHolidays\":" + String(SPIFFS.exists(HOLIDAYS_FILE) ? "true" : "false");
-  json += ",\"holidays\":" + holidaysJson;
-  json += ",\"birthdays\":" + birthdaysJson;
+  json.reserve(1024);
+  json += "{\"year\":0,\"hasSyncedHolidays\":false,\"holidays\":";
+  bool hasSyncedHolidays = appendCsvFileJsonArray(HOLIDAYS_FILE, json, &yr);
+  if (yr > 0) syncedHolidayYear = yr;
+  json += ",\"birthdays\":";
+  appendCsvFileJsonArray(BIRTHDAYS_FILE, json, nullptr);
   json += "}";
+
+  if (yr > 0) {
+    json.replace("\"year\":0", "\"year\":" + String(yr));
+  }
+  if (hasSyncedHolidays) {
+    json.replace("\"hasSyncedHolidays\":false", "\"hasSyncedHolidays\":true");
+  }
 
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.sendHeader("Cache-Control", "no-store");
@@ -1182,15 +1226,17 @@ void maybePostGameSnapshot() {
 
   HTTPClient http;
   http.setReuse(false);
-  http.setConnectTimeout(10000); // 10s TCP connect timeout
-  http.setTimeout(15000);        // 15s read timeout (covers warm & waking Render)
+  // Keep blocking timeouts tight so waking/unreachable Render never freezes the desk clock
+  // or LAN web server for 25-40s. The 60s retry timer handles Render cold-start wakeups.
+  http.setConnectTimeout(4000); // 4s TCP connect timeout
+  http.setTimeout(6000);        // 6s read timeout
   int httpCode = -1;
   bool began = false;
 
   if (isHttps) {
     WiFiClientSecure secureClient;
     secureClient.setInsecure(); // Render HTTPS endpoint
-    secureClient.setHandshakeTimeout(15); // seconds
+    secureClient.setHandshakeTimeout(6); // seconds
     began = http.begin(secureClient, url);
     if (began) {
       http.addHeader("Content-Type", "application/json");

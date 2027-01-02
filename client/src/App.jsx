@@ -426,6 +426,7 @@ export default function App() {
       settings: now + 15000,
       telem: now + 15000,
     }
+    let consecutiveFailures = 0
 
     const scheduleNext = () => {
       if (cancelled) return
@@ -460,6 +461,7 @@ export default function App() {
         if (picked.key === "game") {
           const gm = await client.getGameStatus()
           if (!cancelled && gm) {
+            consecutiveFailures = 0
             setGameStatus(gm)
             setLastError("")
           }
@@ -467,6 +469,7 @@ export default function App() {
         } else if (picked.key === "sw") {
           const sw = await client.getStopwatchStatus()
           if (!cancelled && sw) {
+            consecutiveFailures = 0
             swBaseRef.current = sw.elapsed || 0
             swStartRef.current = Date.now()
             setStopwatch({
@@ -478,16 +481,31 @@ export default function App() {
           due.sw = Date.now() + (sw?.active || swActiveRef.current ? 1500 : 5000)
         } else if (picked.key === "settings") {
           const st = await client.getSettings()
-          if (!cancelled && st) applyRemoteSettings(st)
+          if (!cancelled && st) {
+            consecutiveFailures = 0
+            applyRemoteSettings(st)
+          }
           due.settings = Date.now() + 15000
         } else if (picked.key === "telem") {
           const telem = await client.getTelemetryStatus()
-          if (!cancelled && telem) setTelemetryStatus(telem)
+          if (!cancelled && telem) {
+            consecutiveFailures = 0
+            setTelemetryStatus(telem)
+          }
           due.telem = Date.now() + 15000
         }
       } catch (err) {
-        const retryMs = picked.key === "game" ? 2500 : 15000
+        consecutiveFailures += 1
+        const backoffMs = Math.min(15000, 2500 * Math.pow(2, Math.max(0, consecutiveFailures - 1)))
+        const retryMs = picked.key === "game" ? backoffMs : Math.max(backoffMs, 15000)
         due[picked.key] = Date.now() + retryMs
+        if (consecutiveFailures >= 3 && !cancelled) {
+          setLastError(
+            err.message || "ESP32 stopped responding. Check power, Wi-Fi, or reboot the clock."
+          )
+          setIsConnected(false)
+          return
+        }
         if (!cancelled && picked.key === "game") {
           setLastError(
             err.message || "Connection dropped. Check that your ESP32 is powered and reachable."
@@ -517,10 +535,9 @@ export default function App() {
       if (gm) setGameStatus(gm)
       const sw = await targetClient.getStopwatchStatus().catch(() => null)
       const st = await targetClient.getSettings().catch(() => null)
-      const ev = await targetClient.getEvents().catch(() => null)
+      // Defer /events (SPIFFS read) until the user opens the Holidays & Birthdays tab
       const telem = await targetClient.getTelemetryStatus().catch(() => null)
       if (telem) setTelemetryStatus(telem)
-      if (ev) setEventsData(ev)
       if (st) {
         applyRemoteSettings(st)
       } else {
@@ -581,12 +598,10 @@ export default function App() {
         if (cancelled) return
         const st = await tc.getSettings().catch(() => null)
         if (cancelled) return
-        const ev = await tc.getEvents().catch(() => null)
-        if (cancelled) return
+        // Defer /events (SPIFFS read) until the user opens the Holidays & Birthdays tab
         const telem = await tc.getTelemetryStatus().catch(() => null)
         if (cancelled) return
         if (telem) setTelemetryStatus(telem)
-        if (ev) setEventsData(ev)
         if (st) {
           applyRemoteSettings(st)
         } else {

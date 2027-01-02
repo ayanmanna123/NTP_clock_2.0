@@ -114,7 +114,15 @@ export function ControlStudio({
       )}
 
       {/* Main shadcn Tabs */}
-      <Tabs defaultValue="display" className="w-full">
+      <Tabs
+        defaultValue="display"
+        className="w-full"
+        onValueChange={(value) => {
+          if (value === "holidays" && isConnected && !eventsData) {
+            onRefreshEvents?.()
+          }
+        }}
+      >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <TabsList>
             <TabsTrigger value="display">
